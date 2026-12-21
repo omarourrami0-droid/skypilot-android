@@ -24,7 +24,7 @@
     <img src="assets/skypilot-demo.gif" alt="SkyPilot v3.5 Launch Film Preview" width="88%" />
   </a>
   <br />
-  <sub><a href="https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SkyPilot-v3.5-Launch-Film.mp4"><b>Watch the full 28s HD Launch Film with sound (1280×720 · 30fps MP4)</b></a></sub>
+  <sub><a href="https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SkyPilot-v3.5-Launch-Film.mp4"><b>Watch the full 26s HD Launch Film with sound (1280×720 · 30fps MP4)</b></a></sub>
 </p>
 
 ---
