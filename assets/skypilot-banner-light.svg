@@ -1,0 +1,74 @@
+<svg width="1200" height="320" viewBox="0 0 1200 320" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bgL" x1="0" y1="0" x2="1200" y2="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="55%" stop-color="#EFF6FF"/>
+      <stop offset="100%" stop-color="#F0FDF4"/>
+    </linearGradient>
+    <radialGradient id="orbGlowL" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#0284C7" stop-opacity="0.28"/>
+      <stop offset="60%" stop-color="#2563EB" stop-opacity="0.1"/>
+      <stop offset="100%" stop-color="#EFF6FF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentLineL" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0284C7" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#0284C7" stop-opacity="0.8"/>
+      <stop offset="100%" stop-color="#059669" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="gridL" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#CBD5E1" stroke-width="0.7" stroke-opacity="0.55"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="320" rx="20" fill="url(#bgL)"/>
+  <rect width="1200" height="320" rx="20" fill="url(#gridL)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="318.5" rx="19.25" stroke="#CBD5E1" stroke-width="1.5"/>
+
+  <g transform="translate(990, 160)">
+    <circle r="136" fill="url(#orbGlowL)"/>
+    <circle r="106" stroke="#0284C7" stroke-opacity="0.26" stroke-width="1.2" stroke-dasharray="5 6"/>
+    <circle r="76" stroke="#0284C7" stroke-opacity="0.38" stroke-width="1.2"/>
+    <circle r="44" stroke="#059669" stroke-opacity="0.48" stroke-width="1.4"/>
+    <line x1="-116" y1="0" x2="116" y2="0" stroke="#0284C7" stroke-opacity="0.18" stroke-width="1"/>
+    <line x1="0" y1="-116" x2="0" y2="116" stroke="#0284C7" stroke-opacity="0.18" stroke-width="1"/>
+    <g>
+      <path d="M 0 0 L 0 -104 A 104 104 0 0 1 78 -69 Z" fill="#0284C7" fill-opacity="0.16"/>
+      <line x1="0" y1="0" x2="0" y2="-104" stroke="#0284C7" stroke-width="2" stroke-linecap="round"/>
+      <animateTransform attributeName="transform" type="rotate" from="0 0 0" to="360 0 0" dur="7s" repeatCount="indefinite"/>
+    </g>
+    <circle r="14" fill="#0284C7"/>
+    <circle r="6" fill="#FFFFFF"/>
+    <circle cx="52" cy="-38" r="4" fill="#059669"/>
+    <circle cx="-46" cy="48" r="3.5" fill="#D97706"/>
+  </g>
+
+  <g transform="translate(64, 72)">
+    <rect x="0" y="0" width="236" height="28" rx="14" fill="#FFFFFF" stroke="#BAE6FD" stroke-width="1"/>
+    <circle cx="16" cy="14" r="4" fill="#059669"/>
+    <text x="29" y="18.5" fill="#0369A1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" letter-spacing="0.8">OPEN-SOURCE ANDROID AGENT</text>
+
+    <text x="0" y="88" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Inter, sans-serif" font-size="56" font-weight="800" letter-spacing="-1.5">SkyPilot</text>
+    <text x="242" y="88" fill="#0284C7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22" font-weight="700">v3.5</text>
+
+    <text x="0" y="124" fill="#334155" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Inter, sans-serif" font-size="19" font-weight="400">Real-time voice &amp; vision AI phone pilot — built on-device with code-enforced security.</text>
+
+    <rect x="0" y="148" width="660" height="1.5" fill="url(#accentLineL)"/>
+
+    <g transform="translate(0, 168)" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="600">
+      <rect x="0" y="0" width="124" height="28" rx="8" fill="#FFFFFF" stroke="#CBD5E1"/>
+      <text x="14" y="18.5" fill="#1D4ED8">Gemini Live</text>
+
+      <rect x="134" y="0" width="144" height="28" rx="8" fill="#FFFFFF" stroke="#CBD5E1"/>
+      <text x="148" y="18.5" fill="#047857">OpenAI Realtime</text>
+
+      <rect x="288" y="0" width="132" height="28" rx="8" fill="#FFFFFF" stroke="#CBD5E1"/>
+      <text x="302" y="18.5" fill="#B45309">Claude Vision</text>
+
+      <rect x="430" y="0" width="166" height="28" rx="8" fill="#FFFFFF" stroke="#CBD5E1"/>
+      <text x="444" y="18.5" fill="#6D28D9">OpenRouter · Ollama</text>
+
+      <rect x="606" y="0" width="112" height="28" rx="8" fill="#DCFCE7" stroke="#86EFAC"/>
+      <text x="620" y="18.5" fill="#166534">39 Tools</text>
+    </g>
+  </g>
+</svg>

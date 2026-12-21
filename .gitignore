@@ -1,0 +1,30 @@
+# Gradle & Build Outputs
+.gradle/
+build/
+app/build/
+captures/
+.cxx/
+*.ap_
+*.aab
+*.apk
+*.dex
+*.class
+
+# Local config & Signing Keys (NEVER commit)
+local.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+.env
+.env.*
+secrets.properties
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+*.swp
+*.log

@@ -1,0 +1,567 @@
+package com.skypilot.agent
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.OpenableColumns
+import android.provider.Settings
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
+import com.skypilot.agent.accessibility.SkyPilotAccessibilityService
+import com.skypilot.agent.compat.DeviceCompatibility
+import com.skypilot.agent.config.SecurePrefs
+import com.skypilot.agent.config.TrustLevel
+import com.skypilot.agent.control.DevicePowerUnlockManager
+import com.skypilot.agent.control.DocumentAnalyzer
+import com.skypilot.agent.i18n.AppStrings
+import com.skypilot.agent.i18n.LocalStrings
+import com.skypilot.agent.live.AgentStateStore
+import com.skypilot.agent.live.LogEntry
+import com.skypilot.agent.live.MissionRecord
+import com.skypilot.agent.live.PermissionSnapshot
+import com.skypilot.agent.live.SavedRoutine
+import com.skypilot.agent.notifications.SkyPilotNotificationService
+import com.skypilot.agent.service.SkyPilotForegroundService
+import com.skypilot.agent.shizuku.ShizukuBridge
+import com.skypilot.agent.storage.MissionHistoryStore
+import com.skypilot.agent.ui.SkyPilotActions
+import com.skypilot.agent.ui.SkyPilotRootScreen
+import com.skypilot.agent.ui.SkyPilotTheme
+import com.skypilot.agent.widget.SkyPilotWidgetProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import rikka.shizuku.Shizuku
+
+class MainActivity : FragmentActivity(), SkyPilotActions {
+
+    private lateinit var prefs: SecurePrefs
+    private lateinit var historyStore: MissionHistoryStore
+    private var uiRevision by mutableIntStateOf(0)
+
+    private fun currentStrings() = AppStrings.forCode(prefs.uiLanguage)
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        refreshPermissions()
+    }
+
+    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode == ShizukuBridge.REQUEST_CODE_SHIZUKU) {
+            val ok = grantResult == PackageManager.PERMISSION_GRANTED
+            if (ok) ShizukuBridge.ensureUserServiceBound()
+            refreshPermissions()
+            val s = currentStrings()
+            Toast.makeText(
+                this,
+                if (ok) s.shizukuGrantedToast else s.shizukuDeniedToast,
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Security H5: prevent screenshots, screen-recorders, and Recents thumbnails from exposing API keys or unlock settings
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        prefs = SecurePrefs(this)
+        historyStore = MissionHistoryStore(this, prefs)
+        applyEdgeToEdgeForTheme(isDark = prefs.themeMode != "light")
+
+        try {
+            Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
+        } catch (_: Throwable) {}
+
+        ShizukuBridge.setStateListener {
+            runOnUiThread { refreshPermissions() }
+        }
+
+        if (ShizukuBridge.isReady()) {
+            ShizukuBridge.ensureUserServiceBound()
+        }
+
+        loadPersistedState()
+        handleIncomingIntent(intent)
+        refreshPermissions()
+
+        setContent {
+            val uiState by AgentStateStore.state.collectAsState()
+            val systemDark = isSystemInDarkTheme()
+            @Suppress("UNUSED_VARIABLE")
+            val rev = uiRevision
+            val useDark = when (prefs.themeMode) {
+                "light" -> false
+                "system" -> systemDark
+                else -> true
+            }
+            val useDynamic = prefs.dynamicColorEnabled
+            val strings = AppStrings.forCode(prefs.uiLanguage)
+            val layoutDir = if (strings.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+
+            SideEffect {
+                applyEdgeToEdgeForTheme(isDark = useDark)
+            }
+
+            SkyPilotTheme(darkTheme = useDark, dynamicColor = useDynamic, isArabic = strings.isRtl) {
+                CompositionLocalProvider(
+                    LocalStrings provides strings,
+                    LocalLayoutDirection provides layoutDir
+                ) {
+                    SkyPilotRootScreen(
+                        uiState = uiState,
+                        prefs = prefs,
+                        actions = this@MainActivity
+                    )
+                }
+            }
+        }
+    }
+
+    private fun loadPersistedState() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            historyStore.pruneExpired()
+            val missions = historyStore.loadMissions()
+            val routines = historyStore.loadRoutines()
+            val notes = prefs.getAllNotes()
+            AgentStateStore.update {
+                it.copy(
+                    missions = missions,
+                    routines = routines,
+                    memoryNotes = notes,
+                    trustLevel = prefs.trustLevel
+                )
+            }
+        }
+    }
+
+    private fun applyEdgeToEdgeForTheme(isDark: Boolean) {
+        val barStyle = if (isDark) {
+            SystemBarStyle.dark(Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        }
+        enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshPermissions()
+    }
+
+    override fun onDestroy() {
+        ShizukuBridge.setStateListener(null)
+        try {
+            Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
+        } catch (_: Throwable) {}
+        super.onDestroy()
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val s = currentStrings()
+
+        if (intent.action == Intent.ACTION_SEND) {
+            val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            if (streamUri != null) {
+                // Security C2: validate content:// URI, block own FileProvider, allowlist MIME, never auto-upload silently
+                val ownAuthority = "$packageName.fileprovider"
+                val schemeOk = streamUri.scheme.equals("content", ignoreCase = true)
+                val notSelf = !streamUri.authority.equals(ownAuthority, ignoreCase = true)
+                val mime = intent.type.orEmpty().ifBlank { contentResolver.getType(streamUri).orEmpty() }
+                if (schemeOk && notSelf && DocumentAnalyzer.isAllowedMimeType(mime)) {
+                    val name = resolveDisplayName(streamUri)
+                    DocumentAnalyzer.rememberShared(streamUri, mime, name)
+                    AgentStateStore.appendLog(LogEntry.Role.SYSTEM, String.format(s.sharedDocReceivedFmt, name))
+                    Toast.makeText(this, String.format(s.sharedDocReceivedFmt, name), Toast.LENGTH_LONG).show()
+                }
+            }
+            return
+        }
+
+        // Security C1: ACTION_ASSIST brings Cockpit into view without auto-starting live control silently;
+        // external intent extras (such as API keys or auto_start) are never accepted from third-party callers.
+    }
+
+    private fun resolveDisplayName(uri: Uri): String {
+        return try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        } catch (_: Throwable) {
+            null
+        } ?: uri.lastPathSegment ?: "Shared file"
+    }
+
+    private fun refreshPermissions() {
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        val mic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val snap = PermissionSnapshot(
+            accessibilityEnabled = SkyPilotAccessibilityService.isConnected(),
+            overlayGranted = Settings.canDrawOverlays(this),
+            microphoneGranted = mic,
+            notificationsListenerEnabled = SkyPilotNotificationService.isConnected(),
+            shizukuRunning = ShizukuBridge.isBinderAlive(),
+            shizukuGranted = ShizukuBridge.isReady(),
+            shizukuUserServiceActive = ShizukuBridge.isUserServiceBound(),
+            batteryOptimizationIgnored = pm.isIgnoringBatteryOptimizations(packageName)
+        )
+        AgentStateStore.update {
+            it.copy(
+                permissions = snap,
+                activeModel = prefs.model,
+                thinkingLevel = prefs.thinkingLevel,
+                trustLevel = prefs.trustLevel
+            )
+        }
+    }
+
+    // ---- SkyPilotActions ----
+
+    override fun onStartOrStop() {
+        val s = currentStrings()
+        if (AgentStateStore.state.value.isRunning) {
+            SkyPilotForegroundService.stop(this)
+        } else {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                onRequestRuntimePermissions()
+                Toast.makeText(this, s.micPermissionNeededToast, Toast.LENGTH_SHORT).show()
+                return
+            }
+            SkyPilotForegroundService.start(this)
+        }
+    }
+
+    override fun onToggleMute() = SkyPilotForegroundService.toggleMute(this)
+
+    override fun onToggleVision() = SkyPilotForegroundService.toggleVision(this)
+
+    override fun onSendText(text: String) = sendTextWithDisplay(text, text)
+
+    private fun sendTextWithDisplay(modelText: String, displayText: String) {
+        val s = currentStrings()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            onRequestRuntimePermissions()
+            Toast.makeText(this, s.micPermissionNeededToast, Toast.LENGTH_SHORT).show()
+            return
+        }
+        SkyPilotForegroundService.sendText(this, modelText, displayText)
+    }
+
+    override fun onSelectTrustLevel(level: TrustLevel, onResult: (String) -> Unit) {
+        val s = currentStrings()
+        val levelLabel = AppStrings.trustTitle(level, s.langCode)
+        val current = prefs.trustLevel
+        if (level == current) return
+
+        val needsBiometric = level.level > current.level && level.level >= TrustLevel.AUTONOMOUS.level
+        if (!needsBiometric) {
+            prefs.trustLevel = level
+            AgentStateStore.update { it.copy(trustLevel = level) }
+            onResult(String.format(s.trustUpdatedFmt, levelLabel))
+            return
+        }
+
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.BIOMETRIC_WEAK or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+
+        val canAuth = BiometricManager.from(this).canAuthenticate(authenticators)
+        if (canAuth == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) {
+            // Only allow without prompt when the device literally has no screen lock / biometric enrolled
+            prefs.trustLevel = level
+            AgentStateStore.update { it.copy(trustLevel = level) }
+            onResult(String.format(s.trustUpdatedFmt, levelLabel))
+            return
+        }
+        if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
+            // Security M3: fail CLOSED on biometric hardware/update errors rather than silently elevating trust
+            onResult(s.biometricCancelled)
+            return
+        }
+
+        val prompt = BiometricPrompt(
+            this,
+            ContextCompat.getMainExecutor(this),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    prefs.trustLevel = level
+                    AgentStateStore.update { it.copy(trustLevel = level) }
+                    onResult(String.format(s.biometricSuccessFmt, levelLabel))
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    onResult(s.biometricCancelled)
+                }
+            }
+        )
+
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle(s.biometricTitle)
+            .setSubtitle(String.format(s.biometricSubtitleFmt, levelLabel))
+            .setAllowedAuthenticators(authenticators)
+            .build()
+        prompt.authenticate(info)
+    }
+
+    override fun onSaveMissionAsRoutine(mission: MissionRecord, onResult: (String) -> Unit) {
+        val s = currentStrings()
+        lifecycleScope.launch(Dispatchers.IO) {
+            val updated = historyStore.saveRoutineFromMission(mission)
+            AgentStateStore.update { it.copy(routines = updated) }
+            withContext(Dispatchers.Main) {
+                onResult(s.routineSavedMsg)
+            }
+        }
+    }
+
+    override fun onRunRoutine(routine: SavedRoutine) {
+        val cleanPrompt = AppStrings.cleanMissionPrompt(routine.prompt)
+        val hintSteps = routine.steps.take(6).mapIndexed { i, st ->
+            "${i + 1}) ${st.toolName}(${st.targetLabel.ifBlank { st.arabicLabel }})"
+        }.joinToString(" -> ")
+        // The semantic hint guides the model only; history, log and caption keep the clean prompt.
+        val modelPrompt = if (hintSteps.isNotBlank()) {
+            "$cleanPrompt\n[Saved semantic routine hint: $hintSteps]"
+        } else {
+            cleanPrompt
+        }
+        sendTextWithDisplay(modelPrompt, cleanPrompt)
+    }
+
+    override fun onDeleteRoutine(routineId: String) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val updated = historyStore.deleteRoutine(routineId)
+            AgentStateStore.update { it.copy(routines = updated) }
+        }
+    }
+
+    override fun onDeleteMission(missionId: String) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val updated = historyStore.deleteMission(missionId)
+            AgentStateStore.update { it.copy(missions = updated) }
+        }
+    }
+
+    override fun onClearAllMissions() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            historyStore.clearAllMissions()
+            AgentStateStore.update { it.copy(missions = emptyList()) }
+        }
+    }
+
+    override fun onExportMission(mission: MissionRecord) {
+        val s = currentStrings()
+        val exportText = historyStore.formatMissionExportText(mission, prefs.uiLanguage)
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, mission.prompt.take(64).ifBlank { s.topTitlePilot })
+            putExtra(Intent.EXTRA_TEXT, exportText)
+        }
+        startActivity(Intent.createChooser(sendIntent, s.exportMissionDesc))
+    }
+
+    override fun onSaveMemoryNote(key: String, value: String) {
+        prefs.saveNote(key, value)
+        AgentStateStore.update { it.copy(memoryNotes = prefs.getAllNotes()) }
+    }
+
+    override fun onDeleteMemoryNote(key: String) {
+        prefs.deleteNote(key)
+        AgentStateStore.update { it.copy(memoryNotes = prefs.getAllNotes()) }
+    }
+
+    override fun onLoadThumbnail(thumbnailId: String): Bitmap? {
+        return historyStore.loadThumbnailBitmap(thumbnailId)
+    }
+
+    override fun onOpenDefaultAssistantSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
+        } catch (_: Throwable) {
+            startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+        }
+    }
+
+    override fun onOpenAccessibilitySettings() {
+        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+    }
+
+    override fun onOpenOverlaySettings() {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName")
+        )
+        startActivity(intent)
+    }
+
+    override fun onOpenNotificationSettings() {
+        startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+    }
+
+    override fun onRequestRuntimePermissions() {
+        val perms = mutableListOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.SEND_SMS,
+            Manifest.permission.READ_CALENDAR,
+            Manifest.permission.WRITE_CALENDAR
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        permissionLauncher.launch(perms.toTypedArray())
+    }
+
+    override fun onRequestShizukuPermission() {
+        val s = currentStrings()
+        if (!ShizukuBridge.isBinderAlive()) {
+            Toast.makeText(this, s.shizukuNotActiveToast, Toast.LENGTH_LONG).show()
+            return
+        }
+        if (ShizukuBridge.isPermissionGranted()) {
+            ShizukuBridge.ensureUserServiceBound()
+            Toast.makeText(this, s.shizukuAlreadyGrantedToast, Toast.LENGTH_SHORT).show()
+        } else {
+            ShizukuBridge.requestPermission()
+        }
+        refreshPermissions()
+    }
+
+    @SuppressLint("BatteryLife")
+    override fun onRequestIgnoreBattery() {
+        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:$packageName")
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Throwable) {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
+    }
+
+    override fun onAuthenticateSensitiveAction(
+        reason: String,
+        onApproved: () -> Unit,
+        onDenied: (String) -> Unit
+    ) {
+        val s = currentStrings()
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.BIOMETRIC_WEAK or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        val canAuth = BiometricManager.from(this).canAuthenticate(authenticators)
+        if (canAuth == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) {
+            onApproved()
+            return
+        }
+        if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
+            onDenied(s.biometricCancelled)
+            return
+        }
+        val prompt = BiometricPrompt(
+            this,
+            ContextCompat.getMainExecutor(this),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    onApproved()
+                }
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    onDenied(s.biometricCancelled)
+                }
+            }
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle(s.biometricTitle)
+            .setSubtitle(reason)
+            .setAllowedAuthenticators(authenticators)
+            .build()
+        prompt.authenticate(info)
+    }
+
+    override fun onOpenOemCompatibilitySettings() {
+        DeviceCompatibility.openOemOptimizationSettings(this)
+    }
+
+    override fun onTestUnlockNow(onResult: (String) -> Unit) {
+        val s = currentStrings()
+        onAuthenticateSensitiveAction(
+            reason = s.grpPin,
+            onApproved = {
+                lifecycleScope.launch {
+                    val (_, msg) = DevicePowerUnlockManager(this@MainActivity, prefs).wakeAndUnlock()
+                    onResult(msg)
+                }
+            },
+            onDenied = onResult
+        )
+    }
+
+    override fun onTestShizukuNow(onResult: (String) -> Unit) {
+        val s = currentStrings()
+        lifecycleScope.launch {
+            val res = withContext(Dispatchers.IO) { ShizukuBridge.selfTest() }
+            refreshPermissions()
+            val msg = if (res.isSuccess) {
+                String.format(s.shizukuTestOkFmt, res.stdout.replace('\n', ' ').take(90))
+            } else {
+                String.format(s.shizukuTestFailFmt, res.exitCode, res.stderr.take(90))
+            }
+            onResult(msg)
+        }
+    }
+
+    override fun onSettingsChanged() {
+        refreshPermissions()
+        SkyPilotWidgetProvider.updateAllWidgets(this)
+    }
+
+    override fun onThemeChanged() {
+        uiRevision++
+    }
+
+    override fun onLanguageChanged() {
+        uiRevision++
+        AgentStateStore.update { it.copy(currentActionBanner = "") }
+        SkyPilotWidgetProvider.updateAllWidgets(this)
+    }
+}
