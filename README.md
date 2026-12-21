@@ -7,6 +7,17 @@
 </p>
 
 <p align="center">
+  <b>English</b> &nbsp;·&nbsp;
+  <a href="docs/i18n/README.zh-CN.md">简体中文</a> &nbsp;·&nbsp;
+  <a href="docs/i18n/README.es.md">Español</a> &nbsp;·&nbsp;
+  <a href="docs/i18n/README.fr.md">Français</a> &nbsp;·&nbsp;
+  <a href="docs/i18n/README.ar.md">العربية</a>
+</p>
+
+<p align="center">
+  <a href="https://omarourrami0-droid.github.io/skypilot-android/"><img src="https://img.shields.io/badge/Website-Live%20Landing%20Page-10B981?style=flat-square&logo=githubpages&logoColor=white" alt="Website"/></a>
+  <a href="https://github.com/omarourrami0-droid/skypilot-android/releases/latest"><img src="https://img.shields.io/github/v/release/omarourrami0-droid/skypilot-android?style=flat-square&color=38BDF8" alt="Latest Release"/></a>
+  <a href="https://github.com/omarourrami0-droid/skypilot-android/releases"><img src="https://img.shields.io/github/downloads/omarourrami0-droid/skypilot-android/total?style=flat-square&color=7F52FF" alt="Downloads"/></a>
   <a href="https://github.com/omarourrami0-droid/skypilot-android/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/omarourrami0-droid/skypilot-android/ci.yml?label=CI%20%26%20Tests&style=flat-square" alt="CI Status"/></a>
   <a href="https://github.com/omarourrami0-droid/skypilot-android/actions/workflows/codeql.yml"><img src="https://img.shields.io/github/actions/workflow/status/omarourrami0-droid/skypilot-android/codeql.yml?label=CodeQL%20Security&style=flat-square" alt="CodeQL"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square" alt="MIT License"/></a>
@@ -17,7 +28,7 @@
 
 ---
 
-**SkyPilot** is an open-source, privacy-hardened, **Skydive-class AI pilot that runs 100% natively on your Android phone** — no tethered PC, no cloud relay servers, no vendor lock-in. Speak naturally in **any language** (English, Arabic, Moroccan Darija, French, and 70+ languages), stream your live redacted screen, and let SkyPilot execute verified multi-step workflows across any app with **code-enforced security**.
+**SkyPilot** is an open-source, privacy-hardened, **Skydive-class AI pilot that runs 100% natively on your Android phone** — no tethered PC, no cloud relay servers, no vendor lock-in. Speak naturally in **any language** (English, Spanish, French, Chinese, Arabic, and 70+ languages), stream your live redacted screen, and let SkyPilot execute verified multi-step workflows across any app with **code-enforced security**.
 
 <p align="center">
   <a href="https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SkyPilot-v3.5-Launch-Film.mp4">
@@ -41,7 +52,7 @@
 | **Multi-Provider AI Support** | **Gemini Live · OpenAI Realtime · Claude · OpenRouter · Local Ollama/vLLM** | OpenAI only | OpenAI / Claude / Local | Limited REST |
 | **Real-Time Bidirectional Voice + Vision** | **Yes (Gemini Live + OpenAI Realtime WebSocket)** | Yes | Desktop only | Text / Turn-based |
 | **Code-Enforced Security Fortress** | **Taint Tracking + Homoglyph Floor + Split-Screen Privacy Shield + StrongBox Keystore** | Closed | Desktop Gate | Basic |
-| **0ms Local Instant Commands + Spoken Stop-Word** | **Yes (EN / AR / Darija / FR)** | No | Desktop EN | No |
+| **0ms Local Instant Commands + Spoken Stop-Word** | **Yes (Multilingual: EN / ES / FR / AR)** | No | Desktop EN | No |
 | **Universal Lock Screen (Swipe · PIN · Password · 3×3 Pattern)** | **Yes (Hardware Keystore + 2-Fail Fuse)** | No | No | No |
 | **Fast Input Mode (Shizuku Optional)** | **Sub-25ms `InputManagerGlobal` (works without Shizuku too)** | N/A | N/A | ADB Shell |
 | **Open-Source License** | **MIT (Zero Telemetry)** | Proprietary | MIT | Apache/MIT |
@@ -77,7 +88,7 @@ Switch providers seamlessly from the **Model Picker**:
 
 ### 2. Dynamic Language Sync (Settings + Live Speech)
 - Changing the interface language (**English**, **Arabic RTL**, **French**, or **System**) dynamically updates the AI system prompt and plan labels.
-- Simultaneously listens across **any language or dialect** (English, Arabic, Moroccan Darija, French, Spanish, etc.) and responds immediately in the exact language you speak — even switching mid-conversation.
+- Simultaneously listens across **any language or dialect** (English, Spanish, French, Chinese, Arabic, German, and 70+ more) and responds immediately in the exact language you speak — even switching mid-conversation.
 
 ### 3. Security Fortress (Code-Enforced, Red-Teamed)
 Read the full threat model in [SECURITY.md](SECURITY.md) and egress disclosure in [PRIVACY.md](PRIVACY.md):
@@ -108,11 +119,20 @@ Works **out of the box with AccessibilityService alone** on any Android 11+ devi
 ### 6. 39 Precision Phone Tools & 0ms Instant Commands
 - **Precision Vision:** `see_screen`, `read_screen_text`, `tap_text` (zero ID-drift bilingual search), `tap_element` (epoch + `expected_label` self-healing), `tap`, `double_tap`, `long_press`, `swipe`, `scroll`, `type_text` (4-level Arabic/Unicode ladder), `press_key`.
 - **Direct Fast-Paths:** `whatsapp_send`, `resolve_contact`, `toggle_setting`, `navigate_to`, `play_media`, `calendar_add`, `share_screenshot`, `read_document`, `open_settings_page`, `open_app`, `list_apps`, `open_url`, `wake_and_unlock`, `device_status`, `device_control`, `make_call`, `send_sms`, `set_alarm`, `set_timer`, `read_notifications`, `reply_notification`, `run_shell`, `force_stop_app`, `wait_seconds`, `remember_note`, `recall_notes`, `update_plan`.
-- **0ms Local Instant Commands:** Simple commands (`back`, `home`, `turn off wifi`, `flashlight on`, `battery`, `رجع`, `شعل الفلاش`, `طفي الواي فاي`) execute instantaneously on-device without waiting for cloud round-trips.
+- **0ms Local Instant Commands:** Simple commands (`back`, `home`, `turn off wifi`, `flashlight on`, `battery`, `volume up`) execute instantaneously on-device without waiting for cloud round-trips.
 
 ---
 
 ## Quick Start
+
+### Download Prebuilt APK (Verified)
+Grab the latest release binary directly from [GitHub Releases](https://github.com/omarourrami0-droid/skypilot-android/releases/latest) (see [CHANGELOG.md](CHANGELOG.md) for release notes) and verify its cryptographic integrity against `SHA256SUMS.txt`:
+
+```bash
+curl -LO https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SkyPilot-v3.5.0-android.apk
+curl -LO https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SHA256SUMS.txt
+sha256sum --ignore-missing -c SHA256SUMS.txt
+```
 
 ### Build & Run from Source
 
@@ -140,6 +160,18 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - Found a bug or OEM quirk? Open an issue via our [templates](.github/ISSUE_TEMPLATE).
 - Want to contribute? See [CONTRIBUTING.md](CONTRIBUTING.md).
 - Found a security vulnerability? Please report privately per [SECURITY.md](SECURITY.md).
+
+## Star History
+
+<p align="center">
+  <a href="https://star-history.com/#omarourrami0-droid/skypilot-android&Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=omarourrami0-droid/skypilot-android&type=Date&theme=dark" />
+      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=omarourrami0-droid/skypilot-android&type=Date" />
+      <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=omarourrami0-droid/skypilot-android&type=Date" width="82%" />
+    </picture>
+  </a>
+</p>
 
 ## License
 Released under the [MIT License](LICENSE). Built by [Omar Ourrami](https://github.com/omarourrami0-droid).
