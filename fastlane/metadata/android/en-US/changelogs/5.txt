@@ -1,0 +1,4 @@
+- Multi-provider AI engine: Gemini Live, OpenAI Realtime, Claude Vision, OpenRouter, and Local Ollama/vLLM
+- Code-enforced Security Fortress with prompt-injection taint tracking, homoglyph button floor, multi-window Privacy Shield, Root-CA TLS pinning, and hardware CryptoObject biometric gate
+- 39 native Android tools, 0ms local instant commands, universal lock screen support, and Cross-OEM Compatibility Doctor
+- R8-minified signed Release APK (4.3 MB) with verified SHA256SUMS.txt

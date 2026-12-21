@@ -126,7 +126,15 @@ Works **out of the box with AccessibilityService alone** on any Android 11+ devi
 ## Quick Start
 
 ### Download Prebuilt APK (Verified)
-Grab the latest release binary directly from [GitHub Releases](https://github.com/omarourrami0-droid/skypilot-android/releases/latest) (see [CHANGELOG.md](CHANGELOG.md) for release notes) and verify its cryptographic integrity against `SHA256SUMS.txt`:
+Grab the latest release binary directly from [GitHub Releases](https://github.com/omarourrami0-droid/skypilot-android/releases/latest) (see [CHANGELOG.md](CHANGELOG.md) for release notes) or track automatic updates with **Obtainium**:
+
+<p align="left">
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/omarourrami0-droid/skypilot-android">
+    <img src="https://img.shields.io/badge/Get%20it%20on-Obtainium-7C3AED?style=for-the-badge&logo=android&logoColor=white" alt="Get it on Obtainium" height="36" />
+  </a>
+</p>
+
+Verify cryptographic integrity against `SHA256SUMS.txt`:
 
 ```bash
 curl -LO https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SkyPilot-v3.5.0-android.apk
