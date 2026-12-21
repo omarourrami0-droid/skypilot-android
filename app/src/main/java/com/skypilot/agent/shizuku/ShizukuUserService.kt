@@ -150,7 +150,7 @@ class ShizukuUserService : Binder {
         val p = persistentProc
         if (p != null && p.isAlive) return
         closeShell()
-        val proc = ProcessBuilder("sh").redirectErrorStream(true).start()
+        val proc = ProcessBuilder("/system/bin/sh").redirectErrorStream(true).start()
         persistentProc = proc
         procIn = BufferedWriter(OutputStreamWriter(proc.outputStream, Charsets.UTF_8))
         procOut = BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8))

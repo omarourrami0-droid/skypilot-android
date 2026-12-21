@@ -1,5 +1,6 @@
 package com.skypilot.agent.security
 
+import okhttp3.CertificatePinner
 import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
 import java.net.URI
@@ -15,7 +16,49 @@ import java.util.concurrent.TimeUnit
  */
 object SecureHttpClient {
 
+    /**
+     * Long-lived Root & backup CA SPKI pins for built-in cloud AI endpoints.
+     * Matching hosts must chain to at least one pinned CA; self-hosted / custom LAN
+     * endpoints remain unaffected.
+     */
+    private val cloudCertificatePinner: CertificatePinner = CertificatePinner.Builder()
+        .add(
+            "generativelanguage.googleapis.com",
+            "sha256/hxqRlPTu1bMS/0DITB1SSu0vd4u/8l8TjPgfaAp63Gc=", // GTS Root R1
+            "sha256/YPtHaftLw6/0vnc2BnNKGF54xiCA28WFcccjkA4ypCM=", // GTS WR2
+            "sha256/kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=", // GTS WE1
+            "sha256/CLOmM1/OXvSPjw5UOYbAf9GKOxImEp9hhku9W90fHMk=", // GlobalSign ECC Root R4
+            "sha256/aCdH+LpiG4fN07wpXtXKvOciocDANj0daLOJKNJ4fx4="  // GlobalSign Root R6
+        )
+        .add(
+            "api.openai.com",
+            "sha256/CLOmM1/OXvSPjw5UOYbAf9GKOxImEp9hhku9W90fHMk=", // GlobalSign ECC Root R4
+            "sha256/kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=", // GTS WE1
+            "sha256/hxqRlPTu1bMS/0DITB1SSu0vd4u/8l8TjPgfaAp63Gc=", // GTS Root R1
+            "sha256/i7WTqTvh0OioIruIfFR4kMPnBqrS2rdiVPl/s2uC/CY=", // DigiCert Global Root G2
+            "sha256/r/mIkG3eEpVdm+u/ko/cwxzOMo1bk4TyHIlByibiA5E=", // DigiCert Global Root CA
+            "sha256/C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M="  // ISRG Root X1
+        )
+        .add(
+            "api.anthropic.com",
+            "sha256/CLOmM1/OXvSPjw5UOYbAf9GKOxImEp9hhku9W90fHMk=",
+            "sha256/kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=",
+            "sha256/hxqRlPTu1bMS/0DITB1SSu0vd4u/8l8TjPgfaAp63Gc=",
+            "sha256/i7WTqTvh0OioIruIfFR4kMPnBqrS2rdiVPl/s2uC/CY=",
+            "sha256/C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M="
+        )
+        .add(
+            "openrouter.ai",
+            "sha256/CLOmM1/OXvSPjw5UOYbAf9GKOxImEp9hhku9W90fHMk=",
+            "sha256/kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=",
+            "sha256/hxqRlPTu1bMS/0DITB1SSu0vd4u/8l8TjPgfaAp63Gc=",
+            "sha256/i7WTqTvh0OioIruIfFR4kMPnBqrS2rdiVPl/s2uC/CY=",
+            "sha256/C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M="
+        )
+        .build()
+
     fun buildWebSocketClient(): OkHttpClient = OkHttpClient.Builder()
+        .certificatePinner(cloudCertificatePinner)
         .connectionSpecs(listOf(ConnectionSpec.RESTRICTED_TLS, ConnectionSpec.MODERN_TLS))
         .followRedirects(false)
         .followSslRedirects(false)
@@ -31,6 +74,7 @@ object SecureHttpClient {
             listOf(ConnectionSpec.RESTRICTED_TLS, ConnectionSpec.MODERN_TLS)
         }
         return OkHttpClient.Builder()
+            .certificatePinner(cloudCertificatePinner)
             .connectionSpecs(specs)
             .followRedirects(false)
             .followSslRedirects(false)

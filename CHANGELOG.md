@@ -11,7 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **0ms Local Instant Commands & Spoken Stop-Word:** Offline local execution for common device controls and instant emergency halt without waiting for cloud round-trips.
 - **Dynamic Language Sync:** Interface language switching (English, Arabic RTL, French, System) dynamically updates AI system instructions while listening and responding across 70+ spoken languages.
 - **Cross-OEM Compatibility Doctor:** Built-in 1-tap configuration guidance for Samsung OneUI, Xiaomi HyperOS/MIUI, OPPO/Realme/OnePlus, Vivo/iQOO, Huawei/Honor, and Google Pixel/AOSP (Android 11–15+).
-- **Flight Deck 3.0 UI (`DESIGN.md`):** Sculpted AGSL Live Orb with 48-segment VU ring, zero-border layered slate surfaces, WCAG AA contrast verification, and reduced-motion compliance.
+- **Flight Deck 3.0 UI:** Sculpted AGSL Live Orb with 48-segment VU ring, zero-border layered slate surfaces, WCAG AA contrast verification, and reduced-motion compliance.
 - **Release Media & Integrity:** 26s HD Launch Film, 1m51s Narrated Motion-Graphics Walkthrough, and verified `SHA256SUMS.txt` checksums.
 
 ### Security

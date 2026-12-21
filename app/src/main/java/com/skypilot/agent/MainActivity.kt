@@ -12,6 +12,9 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.security.keystore.KeyProperties
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
@@ -57,6 +60,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 
 class MainActivity : FragmentActivity(), SkyPilotActions {
 
@@ -301,21 +308,86 @@ class MainActivity : FragmentActivity(), SkyPilotActions {
             return
         }
 
+        authenticateWithCryptoGate(
+            subtitle = String.format(s.biometricSubtitleFmt, levelLabel),
+            onApproved = {
+                prefs.trustLevel = level
+                AgentStateStore.update { it.copy(trustLevel = level) }
+                onResult(String.format(s.biometricSuccessFmt, levelLabel))
+            },
+            onDenied = { onResult(s.biometricCancelled) }
+        )
+    }
+
+    private fun getOrCreateBiometricGateKey(forceRecreate: Boolean): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (forceRecreate && ks.containsAlias(BIOMETRIC_GATE_KEY_ALIAS)) {
+            ks.deleteEntry(BIOMETRIC_GATE_KEY_ALIAS)
+        }
+        if (!ks.containsAlias(BIOMETRIC_GATE_KEY_ALIAS)) {
+            val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            val spec = KeyGenParameterSpec.Builder(
+                BIOMETRIC_GATE_KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setUserAuthenticationRequired(true)
+                .setUserAuthenticationParameters(
+                    0,
+                    KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
+                )
+                .setInvalidatedByBiometricEnrollment(true)
+                .build()
+            kg.init(spec)
+            kg.generateKey()
+        }
+        return ks.getKey(BIOMETRIC_GATE_KEY_ALIAS, null) as SecretKey
+    }
+
+    private fun createBiometricCryptoObject(): BiometricPrompt.CryptoObject? {
+        return try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateBiometricGateKey(forceRecreate = false))
+            BiometricPrompt.CryptoObject(cipher)
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            try {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, getOrCreateBiometricGateKey(forceRecreate = true))
+                BiometricPrompt.CryptoObject(cipher)
+            } catch (_: Throwable) {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun authenticateWithCryptoGate(
+        subtitle: String,
+        onApproved: () -> Unit,
+        onDenied: (String) -> Unit
+    ) {
+        val s = currentStrings()
         val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
-            BiometricManager.Authenticators.BIOMETRIC_WEAK or
             BiometricManager.Authenticators.DEVICE_CREDENTIAL
 
         val canAuth = BiometricManager.from(this).canAuthenticate(authenticators)
         if (canAuth == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) {
             // Only allow without prompt when the device literally has no screen lock / biometric enrolled
-            prefs.trustLevel = level
-            AgentStateStore.update { it.copy(trustLevel = level) }
-            onResult(String.format(s.trustUpdatedFmt, levelLabel))
+            onApproved()
             return
         }
         if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
-            // Security M3: fail CLOSED on biometric hardware/update errors rather than silently elevating trust
-            onResult(s.biometricCancelled)
+            // Fail CLOSED on biometric hardware/update errors rather than silently elevating trust
+            onDenied(s.biometricCancelled)
+            return
+        }
+
+        val cryptoObject = createBiometricCryptoObject()
+        if (cryptoObject == null) {
+            onDenied(s.biometricCancelled)
             return
         }
 
@@ -324,23 +396,32 @@ class MainActivity : FragmentActivity(), SkyPilotActions {
             ContextCompat.getMainExecutor(this),
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    prefs.trustLevel = level
-                    AgentStateStore.update { it.copy(trustLevel = level) }
-                    onResult(String.format(s.biometricSuccessFmt, levelLabel))
+                    val unlockedCipher = result.cryptoObject?.cipher
+                    val verified = try {
+                        unlockedCipher != null &&
+                            unlockedCipher.doFinal("skypilot_auth_gate".toByteArray(Charsets.UTF_8)).isNotEmpty()
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (verified) {
+                        onApproved()
+                    } else {
+                        onDenied(s.biometricCancelled)
+                    }
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    onResult(s.biometricCancelled)
+                    onDenied(s.biometricCancelled)
                 }
             }
         )
 
         val info = BiometricPrompt.PromptInfo.Builder()
             .setTitle(s.biometricTitle)
-            .setSubtitle(String.format(s.biometricSubtitleFmt, levelLabel))
+            .setSubtitle(subtitle)
             .setAllowedAuthenticators(authenticators)
             .build()
-        prompt.authenticate(info)
+        prompt.authenticate(info, cryptoObject)
     }
 
     override fun onSaveMissionAsRoutine(mission: MissionRecord, onResult: (String) -> Unit) {
@@ -485,37 +566,11 @@ class MainActivity : FragmentActivity(), SkyPilotActions {
         onApproved: () -> Unit,
         onDenied: (String) -> Unit
     ) {
-        val s = currentStrings()
-        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
-            BiometricManager.Authenticators.BIOMETRIC_WEAK or
-            BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        val canAuth = BiometricManager.from(this).canAuthenticate(authenticators)
-        if (canAuth == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) {
-            onApproved()
-            return
-        }
-        if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
-            onDenied(s.biometricCancelled)
-            return
-        }
-        val prompt = BiometricPrompt(
-            this,
-            ContextCompat.getMainExecutor(this),
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    onApproved()
-                }
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    onDenied(s.biometricCancelled)
-                }
-            }
+        authenticateWithCryptoGate(
+            subtitle = reason,
+            onApproved = onApproved,
+            onDenied = onDenied
         )
-        val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle(s.biometricTitle)
-            .setSubtitle(reason)
-            .setAllowedAuthenticators(authenticators)
-            .build()
-        prompt.authenticate(info)
     }
 
     override fun onOpenOemCompatibilitySettings() {
@@ -563,5 +618,9 @@ class MainActivity : FragmentActivity(), SkyPilotActions {
         uiRevision++
         AgentStateStore.update { it.copy(currentActionBanner = "") }
         SkyPilotWidgetProvider.updateAllWidgets(this)
+    }
+
+    companion object {
+        private const val BIOMETRIC_GATE_KEY_ALIAS = "skypilot_biometric_gate_v1"
     }
 }
