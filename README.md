@@ -19,6 +19,14 @@
 
 **SkyPilot** is an open-source, privacy-hardened, **Skydive-class AI pilot that runs 100% natively on your Android phone** — no tethered PC, no cloud relay servers, no vendor lock-in. Speak naturally in **any language** (English, Arabic, Moroccan Darija, French, and 70+ languages), stream your live redacted screen, and let SkyPilot execute verified multi-step workflows across any app with **code-enforced security**.
 
+<p align="center">
+  <a href="https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SkyPilot-v3.5-Launch-Film.mp4">
+    <img src="assets/skypilot-demo.gif" alt="SkyPilot v3.5 Launch Film Preview" width="88%" />
+  </a>
+  <br />
+  <sub><a href="https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SkyPilot-v3.5-Launch-Film.mp4"><b>Watch the full 28s HD Launch Film with sound (1280×720 · 30fps MP4)</b></a></sub>
+</p>
+
 ---
 
 ## Why SkyPilot Beats Closed & PC-Tethered Agents
