@@ -26,7 +26,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Run Unit Tests
-        run: ./gradlew testDebugUnitTest --no-daemon --console=plain
+        run: chmod +x gradlew && ./gradlew testDebugUnitTest --no-daemon --console=plain
 
       - name: Build Debug & Release (R8) APKs
         run: ./gradlew assembleDebug assembleRelease --no-daemon --console=plain

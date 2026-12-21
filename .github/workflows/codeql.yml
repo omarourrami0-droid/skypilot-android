@@ -34,7 +34,7 @@ jobs:
           queries: security-extended
 
       - name: Build for CodeQL
-        run: ./gradlew compileDebugKotlin --no-daemon --console=plain
+        run: chmod +x gradlew && ./gradlew compileDebugKotlin --no-daemon --console=plain
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v3
