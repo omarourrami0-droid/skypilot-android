@@ -4,8 +4,8 @@
     <string name="accessibility_service_label">SkyPilot AI Control</string>
     <string name="accessibility_service_description">Permet à SkyPilot de voir l\'écran, exécuter des gestes, saisir du texte et piloter vos applications à la voix ou par texte.</string>
     <string name="notification_service_label">SkyPilot Notifications</string>
-    <string name="widget_description">Lancement instantané de SkyPilot 3.0, analyse d\'écran et état du téléphone depuis l\'écran d\'accueil.</string>
-    <string name="widget_title_text">SkyPilot 3.0 • Pilote IA</string>
+    <string name="widget_description">Lancement instantané de SkyPilot, analyse d\'écran et état du téléphone depuis l\'écran d\'accueil.</string>
+    <string name="widget_title_text">SkyPilot • Pilote IA</string>
     <string name="widget_btn_start_text">Lancer Voix</string>
     <string name="widget_btn_screen_text">Voir l\'écran</string>
     <string name="widget_btn_status_text">État tél.</string>

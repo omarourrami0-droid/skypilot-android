@@ -251,6 +251,7 @@ data class UiStrings(
     val thinkingBanner: String,
     val connectionErrorBanner: String,
     val reconnectingAttemptFmt: String,
+    val dailyLimitSwitchFmt: String,
     val missionDoneOutcome: String,
     val missionEndedOutcome: String,
     val missionErrorOutcome: String,
@@ -417,6 +418,12 @@ object AppStrings {
             "see_screen" -> "يفحص الشاشة..."
             "read_screen_text" -> "يقرأ كامل نص الشاشة..."
             "update_plan" -> "يحدّث خطة التنفيذ..."
+            "create_automation" -> "ينشئ مهمة تلقائية..."
+            "list_automations" -> "يعرض المهام التلقائية..."
+            "report_result" -> "يدوّن النتيجة..."
+            "show_me" -> "يشير إلى مكان..."
+            "use_skill" -> "يقرأ مهارة..."
+            "delete_automation" -> "يحذف مهمة تلقائية..."
             "tap_element" -> if (argPreview.isNotBlank()) "ينقر العنصر #$argPreview" else "ينقر عنصراً"
             "tap_text" -> if (argPreview.isNotBlank()) "ينقر «$argPreview»" else "ينقر نصاً"
             "tap" -> "ينقر على الشاشة"
@@ -457,6 +464,12 @@ object AppStrings {
             "see_screen" -> "Analyse de l'écran..."
             "read_screen_text" -> "Lecture du texte à l'écran..."
             "update_plan" -> "Mise à jour du plan..."
+            "create_automation" -> "Création d'une automatisation..."
+            "list_automations" -> "Lecture des automatisations..."
+            "report_result" -> "Note du résultat..."
+            "show_me" -> "Montre l'endroit..."
+            "use_skill" -> "Lit une compétence..."
+            "delete_automation" -> "Suppression d'une automatisation..."
             "tap_element" -> if (argPreview.isNotBlank()) "Appui sur #$argPreview" else "Appui sur élément"
             "tap_text" -> if (argPreview.isNotBlank()) "Appui « $argPreview »" else "Appui sur texte"
             "tap" -> "Appui sur l'écran"
@@ -497,6 +510,12 @@ object AppStrings {
             "see_screen" -> "Inspecting screen..."
             "read_screen_text" -> "Reading full screen text..."
             "update_plan" -> "Updating live plan..."
+            "create_automation" -> "Creating an automation..."
+            "list_automations" -> "Listing automations..."
+            "report_result" -> "Noting the result..."
+            "show_me" -> "Showing you where..."
+            "use_skill" -> "Reading a skill..."
+            "delete_automation" -> "Deleting an automation..."
             "tap_element" -> if (argPreview.isNotBlank()) "Tapping element #$argPreview" else "Tapping element"
             "tap_text" -> if (argPreview.isNotBlank()) "Tapping \"$argPreview\"" else "Tapping label"
             "tap" -> "Tapping screen"
@@ -542,6 +561,12 @@ object AppStrings {
                 "see_screen" -> "فحص الشاشة"
                 "read_screen_text" -> "قراءة نص الشاشة كاملاً"
                 "update_plan" -> "تحديث خطة التنفيذ"
+                "create_automation" -> if (a.isNotEmpty()) "مهمة تلقائية: $a" else "إنشاء مهمة تلقائية"
+                "list_automations" -> "عرض المهام التلقائية"
+                "report_result" -> "دوّن النتيجة"
+                "show_me" -> "أشار إلى مكان"
+                "use_skill" -> "قرأ مهارة"
+                "delete_automation" -> "حذف مهمة تلقائية"
                 "tap_element" -> if (a.isNotEmpty()) "نقر «$a»" else "نقر عنصر"
                 "tap_text" -> if (a.isNotEmpty()) "نقر «$a»" else "نقر نص"
                 "tap" -> if (a.isNotEmpty()) "نقر ($a)" else "نقر على الشاشة"
@@ -583,6 +608,12 @@ object AppStrings {
                 "see_screen" -> "Capture d'écran"
                 "read_screen_text" -> "Lecture du texte"
                 "update_plan" -> "Mise à jour du plan"
+                "create_automation" -> if (a.isNotEmpty()) "Automatisation : $a" else "Nouvelle automatisation"
+                "list_automations" -> "Liste des automatisations"
+                "report_result" -> "Résultat noté"
+                "show_me" -> "Endroit montré"
+                "use_skill" -> "Compétence lue"
+                "delete_automation" -> "Suppression d'une automatisation"
                 "tap_element" -> if (a.isNotEmpty()) "Appui « $a »" else "Appui élément"
                 "tap_text" -> if (a.isNotEmpty()) "Appui « $a »" else "Appui texte"
                 "tap" -> if (a.isNotEmpty()) "Appui ($a)" else "Appui écran"
@@ -624,6 +655,12 @@ object AppStrings {
                 "see_screen" -> "Inspect screen"
                 "read_screen_text" -> "Read screen text"
                 "update_plan" -> "Update plan"
+                "create_automation" -> if (a.isNotEmpty()) "Automation: $a" else "Create automation"
+                "list_automations" -> "List automations"
+                "report_result" -> "Noted the result"
+                "show_me" -> "Showed where"
+                "use_skill" -> "Read a skill"
+                "delete_automation" -> "Delete automation"
                 "tap_element" -> if (a.isNotEmpty()) "Tap \"$a\"" else "Tap element"
                 "tap_text" -> if (a.isNotEmpty()) "Tap \"$a\"" else "Tap label"
                 "tap" -> if (a.isNotEmpty()) "Tap ($a)" else "Tap screen"
@@ -842,7 +879,7 @@ object AppStrings {
         navPilot = "Pilot",
         navMissions = "Missions",
         navAuthority = "Authority",
-        topTitlePilot = "SkyPilot 3.0",
+        topTitlePilot = "SkyPilot",
         topTitleMissions = "Missions & Live Log",
         topTitleAuthority = "Authority & Settings",
         statusShizukuActive = "Shizuku Active",
@@ -1010,7 +1047,7 @@ object AppStrings {
         confirmCancelBtn = "Cancel",
         confirmHoldBtn = "Hold to Confirm",
         waitingConfirmBanner = "Waiting for your confirmation...",
-        notifTitle = "SkyPilot 3.0 — Live Phone Pilot",
+        notifTitle = "SkyPilot — Live Phone Pilot",
         notifStopAction = "Stop",
         notifActiveFmt = "Active • %s",
         notifConnectingFmt = "Connecting to %s...",
@@ -1029,6 +1066,7 @@ object AppStrings {
         thinkingBanner = "Thinking...",
         connectionErrorBanner = "Connection error",
         reconnectingAttemptFmt = "Reconnecting (%d/3)...",
+        dailyLimitSwitchFmt = "Today's free use of %s is finished. Continuing with %s.",
         missionDoneOutcome = "Completed",
         missionEndedOutcome = "Session ended",
         missionErrorOutcome = "Stopped on error",
@@ -1069,7 +1107,7 @@ object AppStrings {
         navPilot = "الطيّار",
         navMissions = "المهام",
         navAuthority = "السلطة",
-        topTitlePilot = "SkyPilot 3.0",
+        topTitlePilot = "SkyPilot",
         topTitleMissions = "المهام والسجل الحي",
         topTitleAuthority = "السلطة والإعدادات",
         statusShizukuActive = "Shizuku نشط",
@@ -1237,7 +1275,7 @@ object AppStrings {
         confirmCancelBtn = "إلغاء",
         confirmHoldBtn = "اضغط مطوّلاً للتأكيد",
         waitingConfirmBanner = "بانتظار تأكيدك...",
-        notifTitle = "SkyPilot 3.0 — طيّار الهاتف الحي",
+        notifTitle = "SkyPilot — طيّار الهاتف الحي",
         notifStopAction = "إيقاف",
         notifActiveFmt = "نشط • %s",
         notifConnectingFmt = "جارٍ الاتصال بـ %s...",
@@ -1256,6 +1294,7 @@ object AppStrings {
         thinkingBanner = "يفكّر...",
         connectionErrorBanner = "خطأ في الاتصال",
         reconnectingAttemptFmt = "إعادة الاتصال (%d/3)...",
+        dailyLimitSwitchFmt = "انتهى الاستعمال المجاني اليوم من %s. أكمل بواسطة %s.",
         missionDoneOutcome = "أُنجزت",
         missionEndedOutcome = "انتهت الجلسة",
         missionErrorOutcome = "توقفت بسبب خطأ",
@@ -1296,7 +1335,7 @@ object AppStrings {
         navPilot = "Pilote",
         navMissions = "Missions",
         navAuthority = "Autorité",
-        topTitlePilot = "SkyPilot 3.0",
+        topTitlePilot = "SkyPilot",
         topTitleMissions = "Missions & Journal",
         topTitleAuthority = "Autorité & Réglages",
         statusShizukuActive = "Shizuku actif",
@@ -1464,7 +1503,7 @@ object AppStrings {
         confirmCancelBtn = "Annuler",
         confirmHoldBtn = "Maintenir pour confirmer",
         waitingConfirmBanner = "En attente de confirmation...",
-        notifTitle = "SkyPilot 3.0 — Pilote Téléphone",
+        notifTitle = "SkyPilot — Pilote Téléphone",
         notifStopAction = "Arrêter",
         notifActiveFmt = "Actif • %s",
         notifConnectingFmt = "Connexion à %s...",
@@ -1483,6 +1522,7 @@ object AppStrings {
         thinkingBanner = "Réfléchit...",
         connectionErrorBanner = "Erreur de connexion",
         reconnectingAttemptFmt = "Reconnexion (%d/3)...",
+        dailyLimitSwitchFmt = "L'usage gratuit de %s est épuisé pour aujourd'hui. On continue avec %s.",
         missionDoneOutcome = "Terminée",
         missionEndedOutcome = "Session terminée",
         missionErrorOutcome = "Arrêtée sur erreur",

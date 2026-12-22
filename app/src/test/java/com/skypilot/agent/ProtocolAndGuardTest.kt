@@ -147,9 +147,9 @@ class ProtocolAndGuardTest {
 
     @Test
     fun contactResolverHandlesMoroccanNumbersAndArabicLatinMatching() {
-        assertEquals("+212612345678" to "212612345678", ContactResolver.normalizeMoroccanPhone("06 12-34-56-78"))
-        assertEquals("+212700112233" to "212700112233", ContactResolver.normalizeMoroccanPhone("0700112233"))
-        assertEquals("+212612345678" to "212612345678", ContactResolver.normalizeMoroccanPhone("+212 612 345 678"))
+        assertEquals("+212612345678" to "212612345678", ContactResolver.normalizePhone("06 12-34-56-78", "MA", moroccanPlan))
+        assertEquals("+212700112233" to "212700112233", ContactResolver.normalizePhone("0700112233", "MA", moroccanPlan))
+        assertEquals("+212612345678" to "212612345678", ContactResolver.normalizePhone("+212 612 345 678", "MA", moroccanPlan))
 
         assertTrue(ContactResolver.matchScore("محمد", "Mohamed Alami", "0611223344") >= 80)
         assertTrue(ContactResolver.matchScore("فاطمة", "Fatima Zahra", "0611223344") >= 80)

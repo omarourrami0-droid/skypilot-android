@@ -50,9 +50,9 @@ class SkyPilotWidgetProvider : AppWidgetProvider() {
             val needsSetup = !prefs.hasCredentialsFor(prefs.model) || !hasMic
 
             val views = RemoteViews(context.packageName, R.layout.widget_skypilot)
-            val headerSuffix = if (isRunning) str.widgetActiveStatus else str.navPilot
+            val headerSuffix = if (isRunning) str.widgetActiveStatus else com.skypilot.agent.i18n.DeckCopy.forCode(prefs.uiLanguage).trustChip.getValue(prefs.trustLevel)
             views.setTextViewText(R.id.widget_title, "${str.topTitlePilot} • $headerSuffix")
-            views.setTextViewText(R.id.widget_btn_start, if (isRunning) str.orbStop else str.orbStart)
+            views.setTextViewText(R.id.widget_btn_start, com.skypilot.agent.i18n.DeckCopy.forCode(prefs.uiLanguage).let { if (isRunning) it.stop else it.talk })
             views.setTextViewText(R.id.widget_btn_screen, str.qmSeeScreenTitle)
             views.setTextViewText(R.id.widget_btn_status, str.qmStatusTitle)
 

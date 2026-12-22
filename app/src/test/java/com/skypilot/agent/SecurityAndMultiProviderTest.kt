@@ -233,16 +233,16 @@ class SecurityAndMultiProviderTest {
     @Test
     fun multiProviderToolSchemasAndModelSubtitlesCoverAllProviders() {
         val oaRealtime = ToolDefinitions.toOpenAiRealtimeToolsJson()
-        assertEquals(39, oaRealtime.length())
+        assertEquals(45, oaRealtime.length())
         assertEquals("function", oaRealtime.getJSONObject(0).getString("type"))
         assertEquals("see_screen", oaRealtime.getJSONObject(0).getString("name"))
 
         val oaChat = ToolDefinitions.toOpenAiChatToolsJson()
-        assertEquals(39, oaChat.length())
+        assertEquals(45, oaChat.length())
         assertEquals("see_screen", oaChat.getJSONObject(0).getJSONObject("function").getString("name"))
 
         val anthropic = ToolDefinitions.toAnthropicToolsJson()
-        assertEquals(39, anthropic.length())
+        assertEquals(45, anthropic.length())
         assertEquals("see_screen", anthropic.getJSONObject(0).getString("name"))
         assertEquals("object", anthropic.getJSONObject(0).getJSONObject("input_schema").getString("type"))
 
@@ -307,7 +307,14 @@ class SecurityAndMultiProviderTest {
         assertTrue(InstantCommandRouter.isSpokenStop("توقف"))
         assertTrue(InstantCommandRouter.isSpokenStop("حبس"))
         assertTrue(InstantCommandRouter.isSpokenStop("arrête"))
+        assertTrue(InstantCommandRouter.isSpokenStop("Stop stop stop stop stop stop stop stop stop stop."))
+        assertTrue(InstantCommandRouter.isSpokenStop("صافي، stop دابا."))
+        assertTrue(InstantCommandRouter.isSpokenStop("وقف وقف وقف وقف."))
+        assertTrue(InstantCommandRouter.isSpokenStop("صبر صبر"))
+        assertFalse(InstantCommandRouter.isSpokenStop("wait for the page and then open it"))
         assertFalse(InstantCommandRouter.isSpokenStop("stop by the bakery and buy bread"))
+        assertFalse(InstantCommandRouter.isSpokenStop("Stop the video."))
+        assertFalse(InstantCommandRouter.isSpokenStop("صافي"))
 
         val back = InstantCommandRouter.match("رجع")
         assertNotNull(back)

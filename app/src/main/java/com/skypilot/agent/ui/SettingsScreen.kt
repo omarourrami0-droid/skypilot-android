@@ -1,5 +1,19 @@
 package com.skypilot.agent.ui
 
+import androidx.compose.foundation.ScrollState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import com.skypilot.agent.config.KeyTester
+import com.skypilot.agent.i18n.DeckCopy
+import com.skypilot.agent.i18n.DeveloperCopy
+import com.skypilot.agent.i18n.SettingsCopy
+import com.skypilot.agent.i18n.describe
+import com.skypilot.agent.ui.components.ActionRow
+import com.skypilot.agent.ui.components.DeckPageHeader
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -71,15 +85,15 @@ import com.skypilot.agent.ui.components.SlidingSegmentedControl
 import com.skypilot.agent.ui.components.ToggleRow
 import com.skypilot.agent.ui.components.orFallback
 
-/**
- * Flight Deck Authority & Settings screen:
- * - Inset-grouped surface-1 sections with 1dp hairlines only (zero card-in-card cages).
- * - Sliding segmented controls for Autonomy, Language (4-part), and Theme (3-part).
- * - Collapsible System Readiness group (quiet "✓ On" status vs. tonal "Enable" CTA).
- * - Duplicate top-bar language cycler removed.
- */
+/** One short page per subject, instead of one endless list. */
+enum class SettingsPage { HOME, ACCESS, VOICE, MODEL, SCREEN, SKILLS, PRIVACY, LOOK, COMPUTER, ADVANCED }
+
+/** Settings. The home page answers "when does it ask me?" and leads to the other pages; each row shows its state. */
 @Composable
-fun AuthorityScreen(
+fun SettingsScreen(
+    page: SettingsPage,
+    onPage: (SettingsPage) -> Unit,
+    onOpenModelSheet: () -> Unit,
     uiState: SessionUiState,
     prefs: SecurePrefs,
     actions: SkyPilotActions,
@@ -127,6 +141,11 @@ fun AuthorityScreen(
     val str = LocalStrings.current
     val fd = remember(str.langCode) { FlightDeckStrings.forCode(str.langCode) }
     val haptics = rememberCockpitHaptics()
+    val copy = remember(str.langCode) { DeckCopy.forCode(str.langCode) }
+    val sc = remember(str.langCode) { SettingsCopy.forCode(str.langCode) }
+    val dev = remember(str.langCode) { DeveloperCopy.forCode(str.langCode) }
+    val scope = rememberCoroutineScope()
+    var keyMessage by remember(keyProviderTab) { mutableStateOf("") }
 
     LaunchedEffect(str.langCode, prefs.uiLanguage) {
         uiLang = prefs.uiLanguage
@@ -140,37 +159,45 @@ fun AuthorityScreen(
             .imePadding(),
         contentAlignment = Alignment.TopCenter
     ) {
+        Column(Modifier.widthIn(max = 640.dp).fillMaxHeight()) {
+            val title = when (page) {
+                SettingsPage.HOME -> copy.navSettings
+                SettingsPage.ACCESS -> copy.phoneAccess
+                SettingsPage.VOICE -> copy.voiceLanguage
+                SettingsPage.MODEL -> copy.aiModel
+                SettingsPage.SCREEN -> copy.onScreen
+                SettingsPage.PRIVACY -> copy.privacy
+                SettingsPage.LOOK -> copy.lookLanguage
+                SettingsPage.ADVANCED -> copy.advanced
+                SettingsPage.SKILLS -> dev.skills
+                SettingsPage.COMPUTER -> dev.computer
+            }
+            if (page == SettingsPage.HOME) {
+                Text(title, style = MaterialTheme.typography.displaySmall, color = scheme.onBackground, modifier = Modifier.padding(start = 24.dp, top = 16.dp, bottom = 8.dp).semantics { heading() })
+            } else {
+                DeckPageHeader(title, copy.back, { onPage(SettingsPage.HOME) })
+            }
         Column(
             modifier = Modifier
-                .widthIn(max = 680.dp)
-                .fillMaxHeight()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
+                .fillMaxWidth()
+                .verticalScroll(remember(page) { ScrollState(0) })
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // Top bar title (no duplicate language cycler)
-            Text(
-                text = str.navAuthority,
-                style = MaterialTheme.typography.headlineLarge,
-                color = scheme.onBackground,
-                modifier = Modifier.padding(start = 4.dp, top = 12.dp)
-            )
+            if (page == SettingsPage.HOME) {
+                TrustCard(uiState.trustLevel, copy) { actions.onSelectTrustLevel(it, onFeedback) }
+                SettingsHome(uiState, prefs, copy, onPage)
+            }
 
-            // 1. Autonomy (decoupled from System Readiness)
-            AutonomySection(
-                currentTrust = uiState.trustLevel,
-                onSelectTrust = { lvl -> actions.onSelectTrustLevel(lvl, onFeedback) }
-            )
+            if (page == SettingsPage.SKILLS) SkillsPage(prefs, dev, onFeedback)
 
-            // 2. Collapsible System Readiness
-            ReadinessSection(
-                permissions = uiState.permissions,
-                actions = actions,
-                onFeedback = onFeedback
-            )
+            if (page == SettingsPage.COMPUTER) ComputerPage(prefs, dev, onFeedback)
 
+            if (page == SettingsPage.ACCESS) AccessList(uiState.permissions, copy, sc, actions)
+
+            if (page == SettingsPage.LOOK) {
             // 3. Appearance (4-part Language + 3-part Theme + Material You)
-            SettingsSection(title = fd.appearanceTitle) {
+            SettingsSection(title = null) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -249,39 +276,48 @@ fun AuthorityScreen(
                 )
             }
 
-            // 4. Overlay & Presence
-            SettingsSection(title = fd.presenceTitle) {
-                ToggleRow(
-                    title = str.swFloatingHudTitle,
-                    subtitle = str.swFloatingHudSub,
-                    checked = floatingHud,
-                    onCheckedChange = { floatingHud = it; prefs.floatingHudEnabled = it }
-                )
-                GroupedDivider()
-                ToggleRow(
-                    title = str.swEdgeGlowTitle,
-                    subtitle = str.swEdgeGlowSub,
-                    checked = edgeGlow,
-                    onCheckedChange = { edgeGlow = it; prefs.edgeGlowEnabled = it }
-                )
-                GroupedDivider()
-                ToggleRow(
-                    title = str.swAimReticleTitle,
-                    subtitle = str.swAimReticleSub,
-                    checked = aimReticle,
-                    onCheckedChange = { aimReticle = it; prefs.aimReticleEnabled = it }
-                )
-                GroupedDivider()
-                ToggleRow(
-                    title = str.swVolComboTitle,
-                    subtitle = str.swVolComboSub,
-                    checked = volCombo,
-                    onCheckedChange = { volCombo = it; prefs.volumeComboTriggerEnabled = it }
-                )
             }
 
+            if (page == SettingsPage.SCREEN) {
+            SettingsSection(title = null) {
+                var bar by remember { mutableStateOf(if (!prefs.floatingHudEnabled) 0 else if (prefs.smallBar) 1 else 2) }
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(sc.bar.first, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface)
+                    Text(sc.bar.second, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                    SlidingSegmentedControl(
+                        items = sc.barSizes.map { SegmentItem(it) },
+                        selectedIndex = bar,
+                        onSelect = {
+                            bar = it
+                            floatingHud = it > 0
+                            prefs.floatingHudEnabled = it > 0
+                            prefs.smallBar = it != 2
+                        }
+                    )
+                }
+                GroupedDivider()
+                ToggleRow(sc.glow.first, sc.glow.second, edgeGlow, onCheckedChange = { edgeGlow = it; prefs.edgeGlowEnabled = it })
+                GroupedDivider()
+                ToggleRow(sc.aim.first, sc.aim.second, aimReticle, onCheckedChange = { aimReticle = it; prefs.aimReticleEnabled = it })
+                GroupedDivider()
+                val travels = listOf(480L, 210L, 110L)
+                var travel by remember { mutableStateOf(prefs.pointerTravelMs) }
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(sc.pointerSpeed, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface)
+                    SlidingSegmentedControl(
+                        items = sc.speeds.map { SegmentItem(it) },
+                        selectedIndex = travels.indexOf(travel).coerceAtLeast(0),
+                        onSelect = { travel = travels[it]; prefs.pointerTravelMs = travels[it] }
+                    )
+                }
+                GroupedDivider()
+                ToggleRow(sc.volume.first, sc.volume.second, volCombo, onCheckedChange = { volCombo = it; prefs.volumeComboTriggerEnabled = it })
+            }
+            }
+
+            if (page == SettingsPage.VOICE) {
             // 5. Voice, Vision & Privacy
-            SettingsSection(title = str.grpVoicePrivacy) {
+            SettingsSection(title = null) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -346,108 +382,133 @@ fun AuthorityScreen(
                 }
 
                 GroupedDivider()
-                ToggleRow(str.swPrivacyBlurTitle, str.swPrivacyBlurSub, privacyBlur, onCheckedChange = {
-                    privacyBlur = it; prefs.privacyBlurEnabled = it
-                })
+                ToggleRow(sc.turns.first, sc.turns.second, turnTaking, onCheckedChange = { turnTaking = it; prefs.turnTakingMode = it })
                 GroupedDivider()
-                ToggleRow(str.swLiveStreamTitle, str.swLiveStreamSub, liveStream, onCheckedChange = {
-                    liveStream = it; prefs.liveScreenStream = it
-                })
+                ToggleRow(sc.stopWord.first, sc.stopWord.second, spokenStopWord, onCheckedChange = { spokenStopWord = it; prefs.spokenStopWordEnabled = it })
+            }
+            }
+
+            if (page == SettingsPage.PRIVACY) {
+            SettingsSection(title = null) {
+                ToggleRow(sc.hideSecrets.first, sc.hideSecrets.second, privacyBlur, onCheckedChange = { privacyBlur = it; prefs.privacyBlurEnabled = it })
                 GroupedDivider()
-                ToggleRow(str.swSomTitle, str.swSomSub, somOverlay, onCheckedChange = {
-                    somOverlay = it; prefs.setOfMarksOverlay = it
-                })
+                var filmed by remember { mutableStateOf(prefs.filmMissions) }
+                ToggleRow(sc.film.first, sc.film.second, filmed, onCheckedChange = { filmed = it; prefs.filmMissions = it })
                 GroupedDivider()
-                ToggleRow(str.swTurnTakingTitle, str.swTurnTakingSub, turnTaking, onCheckedChange = {
-                    turnTaking = it; prefs.turnTakingMode = it
-                })
+                ToggleRow(sc.watch.first, sc.watch.second, liveStream, onCheckedChange = { liveStream = it; prefs.liveScreenStream = it })
                 GroupedDivider()
-                ToggleRow(str.swPreferShizukuTitle, str.swPreferShizukuSub, preferShizuku, onCheckedChange = {
-                    preferShizuku = it; prefs.preferShizuku = it
-                })
-                GroupedDivider()
-                ToggleRow(str.swProactiveVideoTitle, str.swProactiveVideoSub, proactiveVideo, onCheckedChange = {
-                    proactiveVideo = it; prefs.proactiveVideo = it
-                })
-                GroupedDivider()
-                ToggleRow(str.swGoogleSearchTitle, str.swGoogleSearchSub, googleSearch, onCheckedChange = {
-                    googleSearch = it; prefs.googleSearchEnabled = it
-                })
-                GroupedDivider()
-                val effLang = AppStrings.resolveEffectiveCode(str.langCode)
-                ToggleRow(
-                    title = when (effLang) {
-                        "ar" -> "كلمة الإيقاف الصوتية الفورية"
-                        "fr" -> "Mot d'arrêt vocal instantané"
-                        else -> "Spoken Stop-Word Kill Switch"
-                    },
-                    subtitle = when (effLang) {
-                        "ar" -> "قول «توقف» أو «حبس» أو \"Stop\" يُسكت الوكيل ويوقف التنفيذ فوراً"
-                        "fr" -> "Dire « Stop » ou « Arrête » coupe immédiatement la voix et l'action"
-                        else -> "Saying \"Stop\", \"Cancel\", or \"توقف\" immediately halts active speech/actions"
-                    },
-                    checked = spokenStopWord,
-                    onCheckedChange = { spokenStopWord = it; prefs.spokenStopWordEnabled = it }
-                )
-                GroupedDivider()
-                ToggleRow(
-                    title = when (effLang) {
-                        "ar" -> "الأوامر المحلية الفورية (0ms)"
-                        "fr" -> "Commandes locales instantanées (0ms)"
-                        else -> "0ms Local Instant Commands"
-                    },
-                    subtitle = when (effLang) {
-                        "ar" -> "ينفّذ الأوامر البسيطة (رجوع، الواي فاي، المصباح، البطارية) محلياً دون انتظار السحابة"
-                        "fr" -> "Exécute les actions simples (retour, Wi-Fi, lampe, batterie) localement"
-                        else -> "Executes simple commands (back, home, Wi-Fi, flashlight, battery) locally at 0ms"
-                    },
-                    checked = instantCommands,
-                    onCheckedChange = { instantCommands = it; prefs.instantCommandsEnabled = it }
-                )
-                GroupedDivider()
-                ToggleRow(
-                    title = when (effLang) {
-                        "ar" -> "تضمين الذاكرة الشخصية في السياق"
-                        "fr" -> "Inclure les notes mémoire dans le contexte IA"
-                        else -> "Include Memory Notes in AI Context"
-                    },
-                    subtitle = when (effLang) {
-                        "ar" -> "أوقفه إذا أردت إبقاء ملاحظاتك المحلية غير مرسلة لمزوّد الذكاء الاصطناعي"
-                        "fr" -> "Désactivez pour garder vos notes strictement locales"
-                        else -> "Turn off to keep encrypted personal notes strictly offline"
-                    },
-                    checked = sendMemoryToCloud,
-                    onCheckedChange = { sendMemoryToCloud = it; prefs.sendMemoryNotesToCloud = it }
-                )
-                GroupedDivider()
-                Column(modifier = Modifier.padding(16.dp)) {
+                ToggleRow(sc.memory.first, sc.memory.second, sendMemoryToCloud, onCheckedChange = { sendMemoryToCloud = it; prefs.sendMemoryNotesToCloud = it })
+            }
+            // 8. Encrypted Persistent Memory
+            SettingsSection(title = str.grpMemory) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text(
-                        text = str.customPromptLabel,
-                        style = MaterialTheme.typography.labelMedium,
+                        text = str.memoryHint,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = scheme.onSurfaceVariant
                     )
-                    Spacer(Modifier.height(8.dp))
-                    TonalInputField(
-                        value = customPrompt,
-                        onValueChange = {
-                            customPrompt = it
-                            prefs.customInstructions = it
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        TonalInputField(
+                            value = memKey,
+                            onValueChange = { memKey = it },
+                            placeholder = str.memoryKeyLabel,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TonalInputField(
+                            value = memValue,
+                            onValueChange = { memValue = it },
+                            placeholder = str.memoryValLabel,
+                            modifier = Modifier.weight(1.2f)
+                        )
+                    }
+                    val saveMemInteraction = remember { MutableInteractionSource() }
+                    FilledTonalButton(
+                        onClick = {
+                            if (memKey.isNotBlank() && memValue.isNotBlank()) {
+                                haptics.confirm()
+                                actions.onSaveMemoryNote(memKey.trim(), memValue.trim())
+                                memKey = ""
+                                memValue = ""
+                                onFeedback(str.memorySavedMsg)
+                            }
                         },
-                        placeholder = str.customPromptLabel,
-                        singleLine = false
-                    )
+                        interactionSource = saveMemInteraction,
+                        modifier = Modifier
+                            .sizeIn(minHeight = 48.dp)
+                            .cockpitPressScale(saveMemInteraction)
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(str.memorySaveBtn, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+
+                if (uiState.memoryNotes.isNotEmpty()) {
+                    uiState.memoryNotes.entries.forEach { (k, v) ->
+                        GroupedDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = k,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = scheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = v,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = scheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    haptics.reject()
+                                    actions.onDeleteMemoryNote(k)
+                                    onFeedback(String.format(str.memoryDeletedFmt, k))
+                                },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = str.deleteDesc,
+                                    tint = scheme.error,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
+            }
+
+            if (page == SettingsPage.MODEL) {
             // 6. Multi-Provider Encrypted API Keys Vault (StrongBox / TEE Keystore — write-only field)
-            val effLangVault = AppStrings.resolveEffectiveCode(str.langCode)
-            SettingsSection(
-                title = when (effLangVault) {
-                    "ar" -> "مفاتيح مزوّدي الذكاء الاصطناعي (مشفّرة محلياً)"
-                    "fr" -> "Clés API Multi-Fournisseurs (Chiffrées)"
-                    else -> "Multi-Provider AI Keys (Hardware-Encrypted)"
-                }
-            ) {
+            SettingsSection(title = null) {
+                ActionRow(
+                    title = uiState.activeModel.displayName,
+                    subtitle = AppStrings.modelSubtitle(uiState.activeModel, str.langCode),
+                    onClick = onOpenModelSheet,
+                    trailingText = sc.changeModel
+                )
+            }
+
+            SettingsSection(title = sc.yourKeys) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -461,7 +522,7 @@ fun AuthorityScreen(
                                 AiProvider.OPENAI -> "OpenAI"
                                 AiProvider.ANTHROPIC -> "Claude"
                                 AiProvider.OPENROUTER -> "Router"
-                                AiProvider.LOCAL_COMPAT -> "Local"
+                                AiProvider.LOCAL_COMPAT -> sc.local
                             }
                             SegmentItem(label = short)
                         },
@@ -476,7 +537,7 @@ fun AuthorityScreen(
                     )
 
                     val keyPlaceholder = if (hasProviderKeySaved) {
-                        "${keyProviderTab.displayName} •••••••• (Saved)"
+                        sc.savedKey
                     } else if (keyProviderTab == AiProvider.LOCAL_COMPAT) {
                         "API Key (optional for local Ollama / LM Studio)"
                     } else {
@@ -555,7 +616,12 @@ fun AuthorityScreen(
                                     apiKeyInput = ""
                                     hasProviderKeySaved = true
                                     actions.onSettingsChanged()
-                                    onFeedback("${keyProviderTab.displayName}: ${str.apiKeySavedMsg}")
+                                }
+                                if (hasProviderKeySaved || keyProviderTab == AiProvider.LOCAL_COMPAT) {
+                                    keyMessage = copy.testingKey
+                                    scope.launch {
+                                        keyMessage = copy.describe(KeyTester.test(keyProviderTab, prefs.apiKeyFor(keyProviderTab), prefs.customBaseUrl))
+                                    }
                                 }
                             },
                             interactionSource = saveKeyInteraction,
@@ -563,7 +629,7 @@ fun AuthorityScreen(
                                 .sizeIn(minHeight = 48.dp)
                                 .cockpitPressScale(saveKeyInteraction)
                         ) {
-                            Text(str.apiKeySaveBtn, style = MaterialTheme.typography.labelLarge)
+                            Text(if (apiKeyInput.isBlank()) copy.testKey else copy.saveAndTest, style = MaterialTheme.typography.labelLarge)
                         }
                         if (hasProviderKeySaved) {
                             TextButton(
@@ -581,9 +647,15 @@ fun AuthorityScreen(
                             }
                         }
                     }
+                    if (keyMessage.isNotEmpty()) {
+                        Text(keyMessage, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    }
                 }
             }
 
+            }
+
+            if (page == SettingsPage.ADVANCED) {
             // 7. Universal Lock Screen Unlock (Swipe / PIN / Password / 3x3 Pattern — Biometric-gated)
             SettingsSection(title = str.grpPin) {
                 Column(
@@ -599,10 +671,10 @@ fun AuthorityScreen(
                     val selectedLockIdx = lockOptions.indexOf(lockType).coerceAtLeast(0)
                     SlidingSegmentedControl(
                         items = listOf(
-                            SegmentItem(if (effLangVault == "ar") "سحب" else if (effLangVault == "fr") "Glisser" else "Swipe"),
+                            SegmentItem(if (AppStrings.resolveEffectiveCode(str.langCode) == "ar") "سحب" else if (AppStrings.resolveEffectiveCode(str.langCode) == "fr") "Glisser" else "Swipe"),
                             SegmentItem("PIN"),
-                            SegmentItem(if (effLangVault == "ar") "كلمة سر" else if (effLangVault == "fr") "Mot de passe" else "Password"),
-                            SegmentItem(if (effLangVault == "ar") "نمط 3×3" else if (effLangVault == "fr") "Schéma" else "Pattern")
+                            SegmentItem(if (AppStrings.resolveEffectiveCode(str.langCode) == "ar") "كلمة سر" else if (AppStrings.resolveEffectiveCode(str.langCode) == "fr") "Mot de passe" else "Password"),
+                            SegmentItem(if (AppStrings.resolveEffectiveCode(str.langCode) == "ar") "نمط 3×3" else if (AppStrings.resolveEffectiveCode(str.langCode) == "fr") "Schéma" else "Pattern")
                         ),
                         selectedIndex = selectedLockIdx,
                         onSelect = { idx ->
@@ -720,103 +792,64 @@ fun AuthorityScreen(
                 }
             }
 
-            // 8. Encrypted Persistent Memory
-            SettingsSection(title = str.grpMemory) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+            SettingsSection(title = null) {
+                ShizukuRow(uiState.permissions, sc, actions, onFeedback)
+                GroupedDivider()
+                ActionRow(title = str.btnDefaultAssistant, subtitle = null, onClick = actions::onOpenDefaultAssistantSettings)
+                GroupedDivider()
+                ToggleRow(str.swPreferShizukuTitle, str.swPreferShizukuSub, preferShizuku, onCheckedChange = {
+                    preferShizuku = it; prefs.preferShizuku = it
+                })
+                GroupedDivider()
+                ToggleRow(str.swSomTitle, str.swSomSub, somOverlay, onCheckedChange = {
+                    somOverlay = it; prefs.setOfMarksOverlay = it
+                })
+                GroupedDivider()
+                ToggleRow(str.swProactiveVideoTitle, str.swProactiveVideoSub, proactiveVideo, onCheckedChange = {
+                    proactiveVideo = it; prefs.proactiveVideo = it
+                })
+                GroupedDivider()
+                ToggleRow(str.swGoogleSearchTitle, str.swGoogleSearchSub, googleSearch, onCheckedChange = {
+                    googleSearch = it; prefs.googleSearchEnabled = it
+                })
+                GroupedDivider()
+                val effLang = AppStrings.resolveEffectiveCode(str.langCode)
+                ToggleRow(
+                    title = when (effLang) {
+                        "ar" -> "الأوامر المحلية الفورية (0ms)"
+                        "fr" -> "Commandes locales instantanées (0ms)"
+                        else -> "0ms Local Instant Commands"
+                    },
+                    subtitle = when (effLang) {
+                        "ar" -> "ينفّذ الأوامر البسيطة (رجوع، الواي فاي، المصباح، البطارية) محلياً دون انتظار السحابة"
+                        "fr" -> "Exécute les actions simples (retour, Wi-Fi, lampe, batterie) localement"
+                        else -> "Executes simple commands (back, home, Wi-Fi, flashlight, battery) locally at 0ms"
+                    },
+                    checked = instantCommands,
+                    onCheckedChange = { instantCommands = it; prefs.instantCommandsEnabled = it }
+                )
+                GroupedDivider()
+                Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = str.memoryHint,
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = str.customPromptLabel,
+                        style = MaterialTheme.typography.labelMedium,
                         color = scheme.onSurfaceVariant
                     )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        TonalInputField(
-                            value = memKey,
-                            onValueChange = { memKey = it },
-                            placeholder = str.memoryKeyLabel,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TonalInputField(
-                            value = memValue,
-                            onValueChange = { memValue = it },
-                            placeholder = str.memoryValLabel,
-                            modifier = Modifier.weight(1.2f)
-                        )
-                    }
-                    val saveMemInteraction = remember { MutableInteractionSource() }
-                    FilledTonalButton(
-                        onClick = {
-                            if (memKey.isNotBlank() && memValue.isNotBlank()) {
-                                haptics.confirm()
-                                actions.onSaveMemoryNote(memKey.trim(), memValue.trim())
-                                memKey = ""
-                                memValue = ""
-                                onFeedback(str.memorySavedMsg)
-                            }
+                    Spacer(Modifier.height(8.dp))
+                    TonalInputField(
+                        value = customPrompt,
+                        onValueChange = {
+                            customPrompt = it
+                            prefs.customInstructions = it
                         },
-                        interactionSource = saveMemInteraction,
-                        modifier = Modifier
-                            .sizeIn(minHeight = 48.dp)
-                            .cockpitPressScale(saveMemInteraction)
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(str.memorySaveBtn, style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-
-                if (uiState.memoryNotes.isNotEmpty()) {
-                    uiState.memoryNotes.entries.forEach { (k, v) ->
-                        GroupedDivider()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 52.dp)
-                                .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = k,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = scheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = v,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = scheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    haptics.reject()
-                                    actions.onDeleteMemoryNote(k)
-                                    onFeedback(String.format(str.memoryDeletedFmt, k))
-                                },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = str.deleteDesc,
-                                    tint = scheme.error,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
+                        placeholder = str.customPromptLabel,
+                        singleLine = false
+                    )
                 }
             }
-
+            }
             Spacer(Modifier.height(20.dp))
+        }
         }
     }
 }

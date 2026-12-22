@@ -368,7 +368,7 @@ class ResilienceAndLogicTest {
 
     @Test
     fun stepSummaryLabelCoversAll38ToolsAcrossLanguages() {
-        assertEquals(39, ToolDefinitions.allTools.size)
+        assertEquals(45, ToolDefinitions.allTools.size)
         val languages = listOf("en", "ar", "fr")
         for (lang in languages) {
             for (tool in ToolDefinitions.allTools) {
@@ -409,7 +409,7 @@ class ResilienceAndLogicTest {
 
     @Test
     fun toolActionLabelCoversAll38ToolsAndSystemFallback() {
-        assertEquals(39, ToolDefinitions.allTools.size)
+        assertEquals(45, ToolDefinitions.allTools.size)
         for (lang in listOf("en", "ar", "fr")) {
             for (tool in ToolDefinitions.allTools) {
                 assertTrue(
@@ -492,7 +492,7 @@ class ResilienceAndLogicTest {
     @Test
     fun toolDefinitionsAndContactResolverRemainIntact() {
         val expectedToolNames = listOf(
-            "see_screen", "read_screen_text", "update_plan",
+            "see_screen", "read_screen_text", "update_plan", "report_result", "use_skill", "show_me", "create_automation", "list_automations", "delete_automation",
             "tap_element", "tap_text", "tap", "double_tap", "long_press", "swipe", "scroll", "type_text", "press_key",
             "resolve_contact", "whatsapp_send", "toggle_setting", "navigate_to", "play_media",
             "calendar_add", "share_screenshot", "read_document", "open_settings_page",
@@ -501,14 +501,14 @@ class ResilienceAndLogicTest {
             "read_notifications", "reply_notification", "run_shell", "force_stop_app",
             "wait_seconds", "remember_note", "recall_notes"
         )
-        assertEquals(39, expectedToolNames.size)
+        assertEquals(45, expectedToolNames.size)
         val actualNames = ToolDefinitions.allTools.map { it.name }
-        assertEquals(39, actualNames.size)
-        assertEquals(39, actualNames.toSet().size)
+        assertEquals(45, actualNames.size)
+        assertEquals(45, actualNames.toSet().size)
         assertEquals(expectedToolNames, actualNames)
 
-        assertEquals("+212522112233" to "212522112233", ContactResolver.normalizeMoroccanPhone("05 22 11 22 33"))
-        assertEquals("+212612345678" to "212612345678", ContactResolver.normalizeMoroccanPhone("00212 612-345-678"))
+        assertEquals("+212522112233" to "212522112233", ContactResolver.normalizePhone("05 22 11 22 33", "MA", moroccanPlan))
+        assertEquals("+212612345678" to "212612345678", ContactResolver.normalizePhone("00212 612-345-678", "MA", moroccanPlan))
         assertTrue(ContactResolver.matchScore("يوسف", "Youssef Bennani", "0611223344") >= 80)
         assertTrue(ContactResolver.matchScore("خالد", "Khalid Mansouri", "0611223344") >= 80)
         assertTrue(ContactResolver.matchScore("مريم", "Meriem Tazi", "0611223344") >= 80)

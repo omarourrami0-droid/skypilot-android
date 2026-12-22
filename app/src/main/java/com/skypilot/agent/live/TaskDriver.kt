@@ -1,0 +1,287 @@
+package com.skypilot.agent.live
+
+/**
+ * Decides when a task goes on and when it is over. Two mistakes are equally bad and both happened: stopping after a step or
+ * two while the user waits, and carrying on after everything was done, which even undid finished work.
+ *
+ * So the rules are few. An unfinished task is sent back to work a limited number of times. A finished one is confirmed once,
+ * by an independent look at the screen when there is one, and then it is closed: until the user asks for something new, nothing
+ * may touch the phone. No Android types, so every rule is unit-tested.
+ */
+class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
+    sealed interface Reply {
+        data object Accepted : Reply
+
+        /** Not accepted; [instruction] goes back to the model with a fresh picture. */
+        data class NotYet(val instruction: String) : Reply
+    }
+
+    /** What to do when the model ends its turn. */
+    sealed interface Next {
+        /** The turn may end: nothing to do, a question for the user, or enough attempts. */
+        data object Stop : Next
+
+        /** The model says something that sounds like an ending; look at the screen before deciding. */
+        data object CheckScreen : Next
+
+        data class GoOn(val message: String) : Next
+    }
+
+    private var request = ""
+    private var context = ""
+    private var lastRequest = ""
+    private var actions = 0
+    private var closed = true
+    private var finishedAtMs = 0L
+
+    private var selfChecked = false
+    private var blockers = 0
+    private var otherWays = 0
+    private var overruled = 0
+    private var lastMissing = ""
+    private var nudges = 0
+    private var silentTurns = 0
+    private var promises = 0
+    private var startedAtMs = 0L
+    private var hintedAt = 0
+    private val history = ArrayDeque<String>()
+
+    /** The last steps, for the judge and after a lost connection. */
+    val lastSteps: String
+        @Synchronized get() = history.joinToString(", ")
+
+    /** When the current task was accepted as finished; 0 while it is open. */
+    val endedAt: Long
+        @Synchronized get() = finishedAtMs
+
+    val unfinished: Boolean
+        @Synchronized get() = !closed && actions > 0
+
+    /** The words that started the task, for the history. */
+    val title: String
+        @Synchronized get() = request
+
+    /** What the judge has to know: the latest words decide, earlier ones only explain them. */
+    val forJudge: String
+        @Synchronized get() = if (context.isEmpty()) request else "$request\" (said after: \"$context"
+
+    val wasRealTask: Boolean
+        @Synchronized get() = actions > 1
+
+    /**
+     * New words from the user. The latest words are the task; "continue" and "you did not do it" bring the previous one back.
+     * Returns true when they bring the previous task back.
+     */
+    @Synchronized
+    fun onRequest(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        val running = unfinishedNow()
+        val continues = lastRequest.isNotEmpty() && meansUnfinished(clean)
+        if (continues) {
+            context = clean
+            request = lastRequest
+            actions = 1
+        } else {
+            context = if (running) request.takeLast(300) else ""
+            request = clean.takeLast(700)
+            actions = 0
+        }
+        lastRequest = request
+        closed = false
+        finishedAtMs = 0L
+        selfChecked = false
+        blockers = 0
+        otherWays = 0
+        overruled = 0
+        lastMissing = ""
+        nudges = 0
+        silentTurns = 0
+        promises = 0
+        startedAtMs = now()
+        hintedAt = 0
+        if (!continues) history.clear()
+        return continues
+    }
+
+    private fun unfinishedNow() = !closed && actions > 0
+
+    @Synchronized
+    fun onAction(tool: String, changedScreen: Boolean) {
+        if (tool !in TOUCHING_TOOLS) return
+        actions++
+        if (changedScreen) silentTurns = 0
+        history.addLast("$tool${if (changedScreen) "" else " (screen did not change)"}")
+        while (history.size > 14) history.removeFirst()
+    }
+
+    /** The user stopped the task or took the phone over. */
+    @Synchronized
+    fun drop() {
+        closed = true
+        actions = 0
+        request = ""
+        lastRequest = ""
+        context = ""
+        finishedAtMs = 0L
+    }
+
+    @Synchronized
+    fun finish() {
+        closed = true
+        finishedAtMs = now()
+    }
+
+    /**
+     * Why [tool] may not run now, or null. After the end only looking is allowed until there is a new request: a timer here once
+     * let the model start again after twelve seconds. [userSpokeAtMs] covers words that are not transcribed yet, but only for a
+     * moment, because a television next to the phone counts as a voice too. A task that never ends runs into its budget.
+     */
+    @Synchronized
+    fun refusal(tool: String, userSpokeAtMs: Long): String? {
+        if (tool in LOOKING_TOOLS) return null
+        if (finishedAtMs > 0L) {
+            val justSpoke = userSpokeAtMs > finishedAtMs - SPOKE_JUST_BEFORE_MS && now() - userSpokeAtMs < NOT_TRANSCRIBED_YET_MS
+            return if (justSpoke) null else "The task is finished and accepted. Do not touch the phone again until the user asks for something new."
+        }
+        if (!closed && (actions >= MAX_ACTIONS || now() - startedAtMs > MAX_DURATION_MS)) {
+            return "This task has used up its steps. Do nothing more on the phone. Call report_result now: completed=true only if the screen " +
+                "proves it, otherwise completed=false with what is done and what is missing. The user can say 'continue'."
+        }
+        return null
+    }
+
+    /** Told to the model once at half and once near the end of the budget, so that it finishes instead of being cut off. */
+    @Synchronized
+    fun budgetHint(): String? {
+        if (closed || actions == hintedAt || (actions != MAX_ACTIONS / 2 && actions != MAX_ACTIONS * 3 / 4)) return null
+        hintedAt = actions
+        return "$actions of at most $MAX_ACTIONS steps used. The task is only: \"$request\". Take the shortest way, and report as soon as it is done."
+    }
+
+    /** [hasJudge]: an independent model will look at the final screen, so the working model does not have to doubt itself. */
+    @Synchronized
+    fun onReport(completed: Boolean, blocker: String? = null, hasJudge: Boolean = false): Reply {
+        if (closed || actions == 0) return accept()
+        if (!completed) {
+            if (otherWays++ >= MAX_OTHER_WAYS) return accept()
+            return Reply.NotYet(
+                "Do not give up yet. The user asked: \"$request\". Look at this fresh screen and take a route you have not tried " +
+                    "(the app's own search, scrolling, back, a menu, tapping by coordinates from the picture). " +
+                    "If that fails too, report completed=false and say exactly what blocks it."
+            )
+        }
+        if (blocker != null && blockers++ < MAX_BLOCKERS) return Reply.NotYet("Not finished: $blocker Do only that, then report again.")
+        if (!hasJudge && actions > 1 && !selfChecked) {
+            selfChecked = true
+            return Reply.NotYet(
+                "Look at this fresh screen once more and compare it with: \"$request\". If it is done, call report_result again now and touch nothing. " +
+                    "Only if a part is clearly missing, do just that part first."
+            )
+        }
+        return accept()
+    }
+
+    private fun accept(): Reply {
+        closed = true
+        finishedAtMs = now()
+        return Reply.Accepted
+    }
+
+    /** The judge sees something missing. Null when it has to give way: it objected twice, or repeats itself after a correction. */
+    @Synchronized
+    fun overrule(missing: String): String? {
+        val same = missing.trim().equals(lastMissing, ignoreCase = true)
+        if (overruled >= MAX_OVERRULES || same) return null
+        overruled++
+        lastMissing = missing.trim()
+        closed = false
+        finishedAtMs = 0L
+        return "Not finished yet. The user asked: \"$request\". On the screen this is still missing: \"$missing\". " +
+            "Do only that, then call report_result. Do not repeat steps that already worked, and never send anything twice."
+    }
+
+    @Synchronized
+    fun onIdle(lastReply: String): Next {
+        if (closed) return Next.Stop
+        val reply = lastReply.trim()
+        if (actions == 0) {
+            // "Sure, I will open it" and then nothing: one reminder to really do it.
+            if (!isPromise(reply) || promises++ > 0) return Next.Stop
+            return Next.GoOn("[Automatic check, not the user] You said you would do it, but nothing has happened on the phone yet: \"$request\". Do it now with your tools.")
+        }
+        if (isQuestion(reply) && !asksPermissionToContinue(reply)) return Next.Stop
+        if (reply.isNotEmpty() && !isPromise(reply) && !isQuestion(reply)) return Next.CheckScreen
+        return goOn()
+    }
+
+    /** One more push, as long as pushing still helps. */
+    @Synchronized
+    fun goOn(): Next {
+        if (silentTurns >= MAX_SILENT_TURNS || nudges >= MAX_NUDGES) return Next.Stop
+        silentTurns++
+        nudges++
+        return Next.GoOn(
+            "[Automatic check, not the user] Your turn ended before the task was reported as finished: \"$request\". Look at the current screen. " +
+                "If it is already done, call report_result and touch nothing. If a part is missing, do the next step now without talking."
+        )
+    }
+
+    /** The connection came back in the middle of a task. */
+    @Synchronized
+    fun onReconnected(): String? = if (!unfinishedNow()) null else
+        "[Automatic message, not the user] The connection was interrupted during: \"$request\". Steps done so far: $lastSteps. Look at the screen. If it is done, call report_result; if not, finish what is missing."
+
+    companion object {
+        private const val MAX_OTHER_WAYS = 2
+        private const val MAX_BLOCKERS = 2
+        private const val MAX_OVERRULES = 2
+        private const val MAX_SILENT_TURNS = 2
+        private const val MAX_NUDGES = 8
+        private const val MAX_ACTIONS = 60
+        private const val MAX_DURATION_MS = 12 * 60_000L
+        private const val NOT_TRANSCRIBED_YET_MS = 6_000L
+
+        /** Words spoken this shortly before the end are probably the next request. */
+        private const val SPOKE_JUST_BEFORE_MS = 3_000L
+
+        val TOUCHING_TOOLS = setOf(
+            "tap", "tap_element", "tap_text", "double_tap", "long_press", "swipe", "scroll", "type_text", "press_key",
+            "open_app", "open_url", "open_settings_page", "navigate_to", "play_media", "toggle_setting", "whatsapp_send",
+            "send_sms", "reply_notification", "calendar_add", "share_screenshot"
+        )
+
+        /** The only tools that stay allowed when nothing may be done any more. */
+        private val LOOKING_TOOLS = setOf(
+            "see_screen", "read_screen_text", "update_plan", "report_result", "show_me", "list_automations", "resolve_contact", "search_contacts",
+            "list_apps", "use_skill", "device_status", "read_notifications", "recall_notes", "wait_seconds"
+        )
+
+        private val unfinishedWords = Regex(
+            "^(كمل|كمّل|أكمل|اكمل|كملها|كمل المهمة|واصل|تابع|زيد كمل|continue|go on|keep going|carry on|finish( it)?|resume|termine|continuez|vas-y|poursuis)([ .!،].*)?$|" +
+                "(ما ?درتيش|مادرتيش|باقي ما|مازال ما|ما ?كملتيش|لم تكمل|لم تنته|لم تفعل|not (done|finished)|you (didn'?t|did not)|pas (fini|terminé|fait))",
+            RegexOption.IGNORE_CASE
+        )
+
+        /** "Continue", "you did not do it", in the languages people use with SkyPilot, Moroccan Arabic included. */
+        fun meansUnfinished(text: String): Boolean = unfinishedWords.containsMatchIn(text.trim().trimStart('.', '،', ' '))
+
+        private val promiseWords = Regex(
+            "\\b(i'?ll|i will|i'?m going to|let me|opening|starting|sending|right away|je vais|j'ouvre|tout de suite)\\b|(^|\\s)(سأ\\S+|سوف|غادي|دابا|حالاً|حالا)",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun isPromise(reply: String): Boolean = !isQuestion(reply) && promiseWords.containsMatchIn(reply)
+
+        private val permissionWords = Regex(
+            "(shall|should) i (continue|go on|proceed|finish)|(want|like) me to (continue|go on|proceed|finish)|هل (أكمل|أواصل|أتابع|تريد أن أكمل)|(نكمل|نزيد)\\s*؟|(dois-je|voulez-vous que je) (continue|poursuiv)",
+            RegexOption.IGNORE_CASE
+        )
+
+        /** Asking whether to go on is not a reason to stop; asking which Sara is. */
+        fun asksPermissionToContinue(reply: String): Boolean = permissionWords.containsMatchIn(reply)
+
+        /** A question at the end of a reply means the user has to answer before anything else can happen. */
+        fun isQuestion(reply: String): Boolean = reply.trim().trimEnd('"', '”', '»', ')', ' ').lastOrNull() in setOf('?', '؟')
+    }
+}

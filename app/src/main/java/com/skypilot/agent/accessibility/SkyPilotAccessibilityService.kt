@@ -1,6 +1,7 @@
 package com.skypilot.agent.accessibility
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.ClipData
 import android.content.ClipDescription
@@ -25,9 +26,15 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.EditorInfo
+import android.text.InputType
 import android.view.accessibility.AccessibilityWindowInfo
 import com.skypilot.agent.config.SecurePrefs
 import com.skypilot.agent.service.SkyPilotForegroundService
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -40,7 +47,13 @@ data class TypeFieldResult(
     val ok: Boolean,
     val fieldNow: String,
     val submittedViaIme: Boolean,
-    val isPassword: Boolean = false
+    val isPassword: Boolean = false,
+    /** The field no longer holds what it held before, whether or not the text is what we asked for. */
+    val fieldChanged: Boolean = ok,
+    /** The text arrived but the field changed its form, e.g. "0612..." became "06 12 ...". */
+    val reformatted: Boolean = false,
+    /** Enter only added a line, so the text still has to be sent with the app's own button. */
+    val enterAddsLine: Boolean = false
 )
 
 /**
@@ -88,6 +101,10 @@ class SkyPilotAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // Lets the service type through the field's own input connection, without touching the clipboard.
+            serviceInfo = serviceInfo?.apply { flags = flags or AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR }
+        }
         refreshTrueForegroundPackage()
         Log.i(TAG, "SkyPilotAccessibilityService connected")
     }
@@ -287,17 +304,29 @@ class SkyPilotAccessibilityService : AccessibilityService() {
     fun extractSnapshot(includeOwnPackage: Boolean = false): ScreenSnapshot {
         refreshTrueForegroundPackage()
         val (w, h) = getScreenDimensions()
-        val snap = UiTreeExtractor.extract(
-            windows = try { windows } catch (_: Throwable) { null },
+        val keyboard = keyboardBounds()
+        val extracted = UiTreeExtractor.extract(
+            // Without the keyboard's own keys: tapping "C" must never hit the letter c. Text goes through type_text.
+            windows = try { windows.filter { it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD } } catch (_: Throwable) { null },
             activeRoot = try { rootInActiveWindow } catch (_: Throwable) { null },
             screenWidth = w,
             screenHeight = h,
             epoch = epochCounter.incrementAndGet(),
             includeOwnPackage = includeOwnPackage
         )
+        val snap = if (keyboard == null) extracted else extracted.withoutCovered(keyboard)
         snapshotCache[snap.epoch] = snap
         lastSnapshot = snap
         return snap
+    }
+
+    /** Where the on-screen keyboard is, or null while it is closed. */
+    fun keyboardBounds(): Rect? = try {
+        windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            ?.let { w -> Rect().also { w.getBoundsInScreen(it) } }
+            ?.takeIf { it.height() > 100 }
+    } catch (_: Throwable) {
+        null
     }
 
     fun getSnapshotByEpoch(epoch: Long?): ScreenSnapshot? {
@@ -400,7 +429,9 @@ class SkyPilotAccessibilityService : AccessibilityService() {
 
     private fun collectNonOverlayRoots(packageFilter: String? = null): List<AccessibilityNodeInfo> {
         val roots = try {
-            windows.filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+            windows.filter {
+                it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY && it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD
+            }
                 .sortedByDescending { it.layer }
                 .mapNotNull { it.root }
                 .filter { r ->
@@ -494,18 +525,29 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         val (screenW, screenH) = getScreenDimensions()
         val capturedLayers = ArrayList<Pair<Rect, Bitmap>>(visibleWindows.size)
 
-        for (win in visibleWindows) {
+        val startedAt = System.currentTimeMillis()
+        val targets = visibleWindows.mapNotNull { win ->
             val bounds = Rect()
-            try { win.getBoundsInScreen(bounds) } catch (_: Throwable) { continue }
-            if (bounds.width() <= 4 || bounds.height() <= 4) continue
-            val bmp = captureSingleWindowApi34(win.id)
-            if (bmp == null) {
-                // Any secure/failed application window triggers clean fallback to full-display capture
-                if (win.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
-                    capturedLayers.forEach { it.second.recycle() }
-                    return null
-                }
-                continue
+            try { win.getBoundsInScreen(bounds) } catch (_: Throwable) { return@mapNotNull null }
+            if (bounds.width() <= 4 || bounds.height() <= 4) null else win to bounds
+        }
+        // All windows at once: one after the other, the picture was already old when the last one was taken.
+        val pictures = coroutineScope {
+            targets.map { (win, _) -> async { captureSingleWindowApi34(win.id) } }.awaitAll()
+        }
+        Log.i("PhoneToolExecutor", "Tool picture: ${targets.size} windows in ${System.currentTimeMillis() - startedAt}ms")
+        // Any secure/failed application window triggers clean fallback to full-display capture
+        if (targets.indices.any { pictures[it] == null && targets[it].first.type == AccessibilityWindowInfo.TYPE_APPLICATION }) {
+            pictures.forEach { it?.recycle() }
+            return null
+        }
+        targets.forEachIndexed { i, (win, bounds) ->
+            val bmp = pictures[i] ?: return@forEachIndexed
+            if (win.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && bmp.height > bounds.height()) {
+                // The keyboard's picture covers its whole window, but its bounds only the visible keys. Scaling one into
+                // the other showed the model a squashed keyboard with the app behind it.
+                bounds.top = bounds.bottom - bmp.height
+                bounds.right = bounds.left + bmp.width
             }
             capturedLayers.add(bounds to bmp)
         }
@@ -576,7 +618,36 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** The whole display, pointer included, straight from the graphics memory. Null when Android wants a pause between shots. */
+    suspend fun captureForFilm(): Bitmap? = withTimeoutOrNull(1_200L) {
+        suspendCancellableCoroutine { cont ->
+            try {
+                takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        val bitmap = screenshot.hardwareBuffer.use { Bitmap.wrapHardwareBuffer(it, screenshot.colorSpace) }
+                        if (cont.isActive) cont.resume(bitmap) else bitmap?.recycle()
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                })
+            } catch (e: IllegalStateException) {
+                if (cont.isActive) cont.resume(null)
+            }
+        }
+    }
+
     suspend fun captureScreenshotBitmap(): Bitmap? {
+        // The film may have used Android's allowance of about three display shots a second; wait for the next one.
+        repeat(3) {
+            takeDisplayShot()?.let { return it }
+            delay(340)
+        }
+        return null
+    }
+
+    private suspend fun takeDisplayShot(): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         return withTimeoutOrNull(3_500L) {
             suspendCancellableCoroutine { cont ->
@@ -698,7 +769,38 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private suspend fun dispatchGestureSuspend(gesture: GestureDescription): Boolean =
+    /**
+     * Runs a touch while SkyPilot's own bar lets touches through. Otherwise a tap meant for the app below landed on the bar and
+     * could even press its stop button.
+     */
+    suspend fun <T> pastOwnWindows(touch: suspend () -> T): T {
+        overlayYield?.invoke(true)
+        delay(36) // two frames, until the window manager has applied it
+        return try {
+            touch()
+        } finally {
+            overlayYield?.invoke(false)
+        }
+    }
+
+    /**
+     * Waits until the screen has answered a touch and come to rest: up to [firstMs] for the first change, then until nothing
+     * changed for [quietMs], and never longer than [capMs], because some screens are always moving.
+     */
+    suspend fun settle(firstMs: Long = 420L, quietMs: Long = 130L, capMs: Long = 850L) {
+        val from = System.currentTimeMillis()
+        while (true) {
+            delay(40)
+            val now = System.currentTimeMillis()
+            val last = lastScreenChangeAtMs
+            if (now - from >= capMs) return
+            if (last < from) { if (now - from >= firstMs) return } else if (now - last >= quietMs) return
+        }
+    }
+
+    private suspend fun dispatchGestureSuspend(gesture: GestureDescription): Boolean = pastOwnWindows { dispatch(gesture) }
+
+    private suspend fun dispatch(gesture: GestureDescription): Boolean =
         withTimeoutOrNull(4_000L) {
             suspendCancellableCoroutine { cont ->
                 try {
@@ -723,6 +825,75 @@ class SkyPilotAccessibilityService : AccessibilityService() {
             }
         } ?: false
 
+    /** What the keyboard's bottom-right key would do in the focused field. */
+    private sealed interface KeyboardAction {
+        data class Submit(val action: Int) : KeyboardAction
+        data object NewLine : KeyboardAction
+        data object Unknown : KeyboardAction
+    }
+
+    /** The field itself says whether that key means Search, Send, Go... or just a new line, so nothing has to be guessed. */
+    private fun keyboardAction(): KeyboardAction {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return KeyboardAction.Unknown
+        val info = try { inputMethod?.currentInputEditorInfo } catch (_: IllegalStateException) { null } ?: return KeyboardAction.Unknown
+        val action = info.imeOptions and EditorInfo.IME_MASK_ACTION
+        val multiLine = info.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
+            info.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0
+        return when {
+            info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0 -> KeyboardAction.NewLine
+            action == EditorInfo.IME_ACTION_SEARCH || action == EditorInfo.IME_ACTION_GO || action == EditorInfo.IME_ACTION_SEND ||
+                action == EditorInfo.IME_ACTION_DONE || action == EditorInfo.IME_ACTION_NEXT -> KeyboardAction.Submit(action)
+            multiLine -> KeyboardAction.NewLine
+            else -> KeyboardAction.Unknown
+        }
+    }
+
+    private fun pressKeyboardAction(action: Int): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        return try {
+            val connection = inputMethod?.currentInputConnection ?: return false
+            connection.performEditorAction(action)
+            true
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "Keyboard action failed: ${e.message}")
+            false
+        }
+    }
+
+    /**
+     * What a field really contains. Some apps (WhatsApp among them) return the grey placeholder as if it were text, and
+     * appending to it once sent "Message" in front of the user's words. A cursor can only be placed after text that exists,
+     * so asking for that position tells the two apart without changing anything.
+     */
+    private fun realText(field: AccessibilityNodeInfo): String {
+        val shown = field.text?.toString().orEmpty()
+        if (shown.isEmpty() || field.isShowingHintText || shown == field.hintText?.toString()) return ""
+        fun cursorAt(position: Int) = field.performAction(
+            AccessibilityNodeInfo.ACTION_SET_SELECTION,
+            Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, position)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, position)
+            }
+        )
+        if (cursorAt(shown.length)) return shown
+        val fieldAnswers = cursorAt(0)
+        return if (fieldAnswers || TypedText.looksLikePlaceholder(shown)) "" else shown
+    }
+
+    private fun commitThroughInputConnection(text: String, clearFirst: Boolean, oldLength: Int): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        return try {
+            val connection = inputMethod?.currentInputConnection ?: return false
+            if (clearFirst && oldLength > 0) connection.setSelection(0, oldLength)
+            connection.commitText(text, 1, null)
+            Thread.sleep(150L) // the edit is applied by the other app
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "Input connection typing failed: ${t.message}")
+            false
+        }
+    }
+
     /**
      * Multi-step text input ladder (Levels 1 & 2):
      * 1. ACTION_SET_TEXT with read-back verification
@@ -742,11 +913,7 @@ class SkyPilotAccessibilityService : AccessibilityService() {
             target.refresh()
         }
 
-        val rawText = target.text?.toString().orEmpty()
-        val hintText = target.hintText?.toString().orEmpty()
-        val showingHint = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && target.isShowingHintText) ||
-            (rawText.isNotEmpty() && hintText.isNotEmpty() && rawText == hintText)
-        val currentText = if (showingHint) "" else rawText
+        val currentText = realText(target)
         val prevLen = currentText.length
         val finalText = if (clearFirst || currentText.isBlank()) text else currentText + text
 
@@ -754,22 +921,47 @@ class SkyPilotAccessibilityService : AccessibilityService() {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalText)
         }
         var ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        var fieldChanged = false
+        var reformatted = false
 
-        if (ok) {
+        if (ok && text.isNotEmpty()) {
             target.refresh()
             val rb = target.text?.toString().orEmpty()
-            val rbIsHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && target.isShowingHintText
             // Verify SET_TEXT actually took effect (some WebViews/Compose return true silently)
-            if (text.isNotEmpty()) {
-                ok = !rbIsHint && if (targetIsPassword) {
-                    rb.length >= text.length || rb.length > prevLen
-                } else {
-                    rb.contains(text.take(6))
+            if (targetIsPassword) {
+                ok = rb.length >= text.length || rb.length > prevLen
+            } else {
+                fieldChanged = realText(target) != currentText
+                when (TypedText.compare(rb, finalText)) {
+                    TypedText.Match.EXACT -> Unit
+                    TypedText.Match.REFORMATTED -> reformatted = true
+                    // The field holds something nobody asked for, such as its own placeholder: set exactly the wanted text.
+                    TypedText.Match.EXTRA, TypedText.Match.DIFFERENT -> {
+                        val again = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalText) }
+                        if (fieldChanged) target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, again)
+                        target.refresh()
+                        ok = TypedText.compare(target.text?.toString().orEmpty(), finalText) == TypedText.Match.EXACT
+                    }
                 }
             }
         }
 
-        if (!ok && !targetIsPassword) {
+        if (!ok && !targetIsPassword && !fieldChanged && commitThroughInputConnection(text, clearFirst, currentText.length)) {
+            target.refresh()
+            fieldChanged = realText(target) != currentText
+            val match = TypedText.compare(target.text?.toString().orEmpty(), finalText)
+            reformatted = match == TypedText.Match.REFORMATTED
+            ok = text.isEmpty() || match == TypedText.Match.EXACT || reformatted
+        }
+
+        // Android hides the clipboard from background apps. When it cannot be read it cannot be put back either, so
+        // leave the owner's copied text alone wherever the input connection above exists.
+        val clipboardIsSafe = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || try {
+            (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip != null
+        } catch (_: Throwable) {
+            false
+        }
+        if (!ok && !targetIsPassword && !fieldChanged && clipboardIsSafe) {
             // Level 2: Sensitive-masked Clipboard + ACTION_PASTE (NEVER used for password fields — H6)
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val previousClip = try { cm.primaryClip } catch (_: Throwable) { null }
@@ -793,12 +985,13 @@ class SkyPilotAccessibilityService : AccessibilityService() {
                 if (ok) {
                     target.refresh()
                     val pastedCheck = target.text?.toString().orEmpty()
+                    if (pastedCheck != currentText) fieldChanged = true
                     val pastedIsHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && target.isShowingHintText
                     if (text.isNotEmpty()) {
                         ok = !pastedIsHint && if (targetIsPassword) {
                             pastedCheck.length >= text.length || pastedCheck.length > prevLen
                         } else {
-                            pastedCheck.contains(text.take(6))
+                            TypedText.compare(pastedCheck, finalText).let { it == TypedText.Match.EXACT || it == TypedText.Match.REFORMATTED }
                         }
                     }
                 }
@@ -816,19 +1009,29 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         }
 
         var submittedViaIme = false
+        var enterAddsLine = false
         if (ok && submit) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val key = keyboardAction()
+            if (key == KeyboardAction.NewLine) {
+                enterAddsLine = true
+            } else if (key is KeyboardAction.Submit && pressKeyboardAction(key.action)) {
+                submittedViaIme = true
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 submittedViaIme = target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                try { Thread.sleep(120L) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+                target.refresh()
+                // In chats Enter often adds a line instead of sending. Take the line back and say that nothing was sent.
+                if (!targetIsPassword && target.text?.toString().orEmpty().trimEnd(' ') == finalText + "\n") {
+                    val undo = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalText) }
+                    target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, undo)
+                    submittedViaIme = false
+                    enterAddsLine = true
+                }
             }
         }
 
         target.refresh()
-        val readBack = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && target.isShowingHintText) {
-            ""
-        } else {
-            target.text?.toString().orEmpty()
-        }
-        return TypeFieldResult(ok, readBack, submittedViaIme, targetIsPassword)
+        return TypeFieldResult(ok, realText(target), submittedViaIme, targetIsPassword, fieldChanged || ok, reformatted, enterAddsLine)
     }
 
     /**
@@ -922,6 +1125,22 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         return candidates.firstOrNull { it.isClickable } ?: candidates.firstOrNull()
     }
 
+    /** Sets a slider whose name or id contains one of [names] to [fraction] of its range. */
+    fun moveSlider(names: List<String>, fraction: Float): Boolean {
+        fun find(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
+            if (depth > 40 || !node.isVisibleToUser) return null
+            val called = "${node.contentDescription} ${node.text} ${node.viewIdResourceName}"
+            if (node.rangeInfo != null && names.any { called.contains(it, ignoreCase = true) }) return node
+            for (i in 0 until node.childCount) node.getChild(i)?.let { find(it, depth + 1) }?.let { return it }
+            return null
+        }
+        val slider = windows.firstNotNullOfOrNull { w -> w.root?.let { find(it, 0) } } ?: return false
+        val range = slider.rangeInfo ?: return false
+        val value = range.min + (range.max - range.min) * fraction.coerceIn(0f, 1f)
+        val args = Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, value) }
+        return slider.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, args)
+    }
+
     fun performSystemKey(key: String): Boolean = when (key.lowercase()) {
         "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
         "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
@@ -934,6 +1153,10 @@ class SkyPilotAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        /** Set by the floating bar: true while a touch must pass through it. */
+        @Volatile
+        var overlayYield: ((Boolean) -> Unit)? = null
+
         private const val TAG = "SkyPilotA11y"
 
         @Volatile

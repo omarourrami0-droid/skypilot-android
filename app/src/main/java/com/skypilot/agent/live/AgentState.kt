@@ -1,5 +1,6 @@
 package com.skypilot.agent.live
 
+import com.skypilot.agent.automation.Automation
 import com.skypilot.agent.config.LiveModel
 import com.skypilot.agent.config.ThinkingLevel
 import com.skypilot.agent.config.TrustLevel
@@ -43,9 +44,34 @@ data class MissionRecord(
     val outcomeLabel: String,
     val steps: List<MissionStepSummary> = emptyList(),
     val success: Boolean = true,
-    /** Language-neutral outcome ("done" / "ended" / "error"); blank on records saved before 3.0 Flight Deck. */
-    val outcomeKey: String = ""
+    /** Language-neutral outcome, one of [MissionOutcome]; blank on records saved before 3.0 Flight Deck. */
+    val outcomeKey: String = "",
+    /** What SkyPilot reported at the end, in the user's language. */
+    val result: String = "",
+    /** The film of the session this mission belongs to, and where in it the mission begins. */
+    val filmId: String = "",
+    val filmAtMs: Int = 0
 )
+
+/** How a mission really ended. Only [DONE] may be shown as a success. */
+object MissionOutcome {
+    const val DONE = "done"
+    const val NOT_DONE = "not_done"
+    /** The model said it finished, but its last action could not be verified. */
+    const val UNSURE = "unsure"
+    /** Stopped by the user. */
+    const val STOPPED = "ended"
+    const val ERROR = "error"
+
+    /** What the model reported wins over how the steps look; without a report the last step must have been verified. */
+    fun decide(label: String, reportedDone: Boolean?, lastStepVerified: Boolean): String = when {
+        label == STOPPED || label == ERROR -> label
+        reportedDone == true -> DONE
+        reportedDone == false -> NOT_DONE
+        lastStepVerified -> DONE
+        else -> UNSURE
+    }
+}
 
 data class SavedRoutine(
     val id: String,
@@ -89,10 +115,14 @@ data class SessionUiState(
     val isCallPaused: Boolean = false,
     val networkStatusNote: String = "",
     val activeModel: LiveModel = LiveModel.GEMINI_LIVE_1,
-    val thinkingLevel: ThinkingLevel = ThinkingLevel.LOW,
+    val thinkingLevel: ThinkingLevel = ThinkingLevel.MINIMAL,
     val trustLevel: TrustLevel = TrustLevel.INTERACTIVE,
     val untrustedTaintActive: Boolean = false,
     val currentActionBanner: String = "",
+    /** A confirmation card is open. */
+    val needsUser: Boolean = false,
+    /** The user took the phone back; SkyPilot waits until they let it carry on. */
+    val handedOver: Boolean = false,
     val inputLevel: Float = 0f,
     val outputLevel: Float = 0f,
     val sessionStartedAtMs: Long = 0L,
@@ -104,6 +134,7 @@ data class SessionUiState(
     val logs: List<LogEntry> = emptyList(),
     val missions: List<MissionRecord> = emptyList(),
     val routines: List<SavedRoutine> = emptyList(),
+    val automations: List<Automation> = emptyList(),
     val memoryNotes: Map<String, String> = emptyMap(),
     val permissions: PermissionSnapshot = PermissionSnapshot()
 )
@@ -115,6 +146,14 @@ object AgentStateStore {
     private val _audioLevels = MutableStateFlow(AudioLevels())
     val audioLevels: StateFlow<AudioLevels> = _audioLevels.asStateFlow()
 
+    private val _liveView = MutableStateFlow<ByteArray?>(null)
+    /** The newest picture sent to the model (JPEG), kept in memory only while a session runs. */
+    val liveView: StateFlow<ByteArray?> = _liveView.asStateFlow()
+
+    fun showLiveView(jpeg: ByteArray?) {
+        _liveView.value = jpeg
+    }
+
     private val _audioEnergy = MutableStateFlow(0f)
     val audioEnergy: StateFlow<Float> = _audioEnergy.asStateFlow()
 
@@ -122,18 +161,27 @@ object AgentStateStore {
         _state.update(transform)
     }
 
+    /** Last time the microphone picked up a voice while SkyPilot itself was silent. */
+    @Volatile
+    var userSpokeAtMs: Long = 0L
+        private set
+
     fun updateAudioLevels(input: Float, output: Float) {
         val inNorm = input.coerceIn(0f, 1f)
         val outNorm = output.coerceIn(0f, 1f)
         _audioLevels.value = AudioLevels(inNorm, outNorm)
         _audioEnergy.value = maxOf(inNorm, outNorm)
+        if (inNorm > 0.12f && outNorm < 0.05f) userSpokeAtMs = System.currentTimeMillis()
     }
 
     fun resetSession() {
         _audioLevels.value = AudioLevels(0f, 0f)
         _audioEnergy.value = 0f
+        _liveView.value = null
         _state.update {
             it.copy(
+                needsUser = false,
+                handedOver = false,
                 phase = AgentPhase.IDLE,
                 isRunning = false,
                 isCallPaused = false,
