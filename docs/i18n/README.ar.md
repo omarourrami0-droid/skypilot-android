@@ -1,48 +1,41 @@
+<p align="center"><img src="../../assets/banner.png" alt="SkyPilot: أنت تتكلم وهو يضغط" width="100%" /></p>
+
+<p align="center"><a href="../../README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <b>العربية</b></p>
+
 <div dir="rtl">
 
-<p align="center" dir="ltr">
-  <a href="../../README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <b>العربية</b>
-</p>
+**تكلّم مع هاتفك، وهو يضغط بدلاً عنك.** يسمعك SkyPilot ويرى شاشتك ويعمل داخل التطبيقات الموجودة عندك. مجاني ومفتوح المصدر. لا يحتاج حاسوباً ولا روت ولا حساباً، ويكفي مفتاح Gemini مجاني للبداية.
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../../assets/skypilot-banner-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="../../assets/skypilot-banner-light.svg" />
-    <img alt="SkyPilot — وكيل ذكاء اصطناعي مفتوح المصدر لأندرويد" src="../../assets/skypilot-banner-dark.svg" width="100%" />
-  </picture>
-</p>
+> *قل لمينا إنني سأتأخر عشر دقائق.*
+> 
+> *كل يوم عمل على الثامنة، اقرأ لي الإشعارات.*
+> 
+> *ابحث عن تلك الأغنية في يوتيوب وشغّلها.*
 
-# SkyPilot v3.5 — وكيل ذكاء اصطناعي مفتوح المصدر للتحكم الكامل بهاتف أندرويد
+<p align="center"><a href="https://github.com/omarourrami0-droid/skypilot-android/releases/latest/download/SkyPilot-film.mp4"><img src="../../assets/film.gif" alt="" width="86%" /><br /><sub>شاهد الفيلم كاملاً بالإنجليزية (84 ثانية)</sub></a></p>
 
-**SkyPilot** هو وكيل ذكاء اصطناعي صوتي وبصري مفتوح المصدر يعمل **محلياً 100% على هاتفك الأندرويد** — دون حاسوب، ودون كابل USB، ودون خوادم وسيطة. يدعم **Gemini Live** و**OpenAI Realtime** و**Claude Vision** و**OpenRouter** وخوادم **Ollama / vLLM** المحلية، وينفّذ 39 أداة موثّقة بحماية أمنية مفروضة في الكود.
+## اعرف هذا أولاً
 
-<p align="center">
-  <a href="https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SkyPilot-v3.5-Launch-Film.mp4">
-    <img src="../../assets/skypilot-demo.gif" alt="عرض SkyPilot v3.5" width="88%" />
-  </a>
-  <br />
-  <sub>
-    <a href="https://omarourrami0-droid.github.io/skypilot-android/"><b>الموقع الرسمي</b></a> ·
-    <a href="https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SkyPilot-v3.5.0-android.apk"><b>تحميل APK v3.5.0</b></a> ·
-    <a href="https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SkyPilot-v3.5-Explainer-Full.mp4"><b>مشاهدة الفيديو الشارح الكامل (1:51)</b></a>
-  </sub>
-</p>
+- **يستعمل إذن إمكانية الوصول في أندرويد.** هذا إذن قوي: يستطيع قراءة الشاشة وضغط الأزرار.
+- **تذهب شاشتك وصوتك إلى مزوّد الذكاء الاصطناعي الذي تختاره** أثناء الجلسة، ولا تذهب إلى أي مكان آخر. ليس لـSkyPilot خادم.
+- **للمفاتيح المجانية حدود.** تسمح Google بنحو 20 طلباً في اليوم لنموذج Gemini Live 1، وبعدها يكمل SkyPilot وحده بنموذج Gemini 4 Live.
+- **يمنع Play Protect هذا النوع من التطبيقات** عند تثبيته من المتصفح. [الحل هنا](../../README.md#install).
 
-## أبرز المزايا
+## ماذا يفعل
 
-- **تبديل فوري بين جميع المزوّدين (سحابي أو محلي 100%):** `Gemini Live`، `OpenAI Realtime`، `Claude Vision`، `OpenRouter`، وخوادم `Ollama / vLLM` المحلية.
-- **حصن أمني برمجي (56/56 اختبار أمان ناجح · 0 تنبيهات CodeQL):** تشفير عتادي `StrongBox TEE`، تتبّع التلوث ضد حقن الأوامر غير المباشر، صدّ الأزرار المموّهة، درع الخصوصية متعدد النوافذ لتطبيقات البنوك والمصادقة الثنائية، وتأكيد بالضغط الفعلي لثانية واحدة.
-- **أوامر محلية فورية (`0ms`) وكلمة إيقاف صوتية:** تشغيل الفلاش والواي فاي والصوت والإيقاف الطارئ محلياً دون انتظار السحابة.
-- **دعم جميع أنواع أقفال الشاشة:** السحب ورمز PIN وكلمة المرور ونمط `3×3` محمية بالبصمة مع قفل تلقائي بعد محاولتين فاشلتين.
-- **توافق واسع مع أندرويد 11–15+:** يعمل عبر خدمة إمكانية الوصول مباشرةً (مع دعم اختياري لـ `Shizuku` بسرعة `<25ms`) ودليل توافق مدمج لأجهزة Samsung وXiaomi وOPPO وVivo وHuawei وPixel.
+- ينهي المهمة، ويتحقق من الشاشة الأخيرة، ثم يتوقف.
+- يسألك قبل الإرسال أو الاتصال، ويعرض الاسم والرقم الحقيقيين.
+- يصوّر كل مهمة. يبقى الفيديو في هاتفك، ولا تُصوَّر تطبيقات البنوك أبداً.
+- يكرّر المهمة في وقت محدد أو عند وصول إشعار.
+- قل «توقف»، أو تولَّ التحكم بنفسك ثم دعه يكمل.
+- يعمل مع Gemini وOpenAI وClaude وOpenRouter، أو مع حاسوبك (Ollama وLM Studio وvLLM).
 
-## التشغيل السريع
+## التثبيت
 
-1. حمّل ملف `SkyPilot-v3.5.0-android.apk` من [صفحة الإصدارات](https://github.com/omarourrami0-droid/skypilot-android/releases) وتحقق من بصمته عبر `SHA256SUMS.txt`.
-2. افتح **SkyPilot ← الإعدادات**، واختر مزوّد الذكاء الاصطناعي وأدخل مفتاحك أو رابط خادم Ollama المحلي.
-3. فعّل **خدمة إمكانية الوصول** والميكروفون، ثم انقر على الكرة الرئيسية وابدأ التحدث.
+1. نزّل ملف APK من [آخر إصدار](https://github.com/omarourrami0-droid/skypilot-android/releases/latest) أو بواسطة [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/omarourrami0-droid/skypilot-android).
+2. أنشئ مفتاحاً مجانياً في [Google AI Studio](https://aistudio.google.com/apikey).
+3. افتح SkyPilot، وسيرشدك حتى أول مهمة.
 
----
-مفتوح المصدر برخصة [MIT](../../LICENSE) · التوثيق الإنجليزي الكامل في [README.md](../../README.md) · نموذج التهديدات الأمني في [SECURITY.md](../../SECURITY.md).
+[التوثيق الكامل بالإنجليزية](../../README.md) · [MIT](../../LICENSE)
 
 </div>

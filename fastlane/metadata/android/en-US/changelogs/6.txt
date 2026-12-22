@@ -1,0 +1,7 @@
+- New look with a pointer that shows what it is doing
+- Finishes the whole task, checks it, then stops
+- A film of every task, kept on your phone
+- Automations at a time or on a notification
+- Small floating button that never gets in the way
+- Continues with another model when the free daily limit is used up
+- Many fixes for sending, calling, typing and stopping
