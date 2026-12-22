@@ -51,6 +51,9 @@ class BidiLiveClient(
     private var resumptionHandle: String? = null
 
     @Volatile
+    private var searchAllowed = true
+
+    @Volatile
     private var pendingReconnectJob: Job? = null
 
     private fun cancelPendingReconnect() {
@@ -148,6 +151,11 @@ class BidiLiveClient(
                     }
                 }
 
+                /** The server says goodbye and waits for ours. Without an answer [onClosed] never comes and the app waits in silence. */
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(1000, null)
+                }
+
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     val isCurrent = synchronized(socketLock) {
                         if (webSocket !== ws) false
@@ -159,7 +167,14 @@ class BidiLiveClient(
                     if (!isCurrent) return
                     val safeReason = SecretRedactor.redactErrorMessage(reason, config.extraSecretsProvider())
                     Log.i(TAG, "Bidi WS closed: $code / $safeReason")
-                    connected.set(false)
+                    val beforeStart = !connected.getAndSet(false)
+                    if (beforeStart && searchAllowed && config.googleSearchEnabled && safeReason.contains("quota", ignoreCase = true) && !closedByUser.get()) {
+                        // Google search is not part of the free tier of this model. The phone works just as well without it.
+                        Log.i(TAG, "Trying again without Google search")
+                        searchAllowed = false
+                        openWebSocket(resumeHandle = null)
+                        return
+                    }
                     if (!closedByUser.get()) {
                         val localized = safeReason.ifBlank {
                             AppStrings.wsClosedMsg(code.toString(), config.uiLanguageProvider())
@@ -172,6 +187,10 @@ class BidiLiveClient(
     }
 
     private fun sendSetup(webSocket: WebSocket, resumeHandle: String?) {
+        webSocket.send(JSONObject().put("setup", setup(resumeHandle)).toString())
+    }
+
+    internal fun setup(resumeHandle: String?): JSONObject {
         val genConfig = JSONObject()
             .put("responseModalities", JSONArray().put("AUDIO"))
 
@@ -213,7 +232,7 @@ class BidiLiveClient(
             .put(
                 "tools",
                 ToolDefinitions.toBidiToolsJson(
-                    includeGoogleSearch = config.googleSearchEnabled,
+                    includeGoogleSearch = config.googleSearchEnabled && searchAllowed,
                     nonBlocking = true
                 )
             )
@@ -232,7 +251,7 @@ class BidiLiveClient(
             setup.put("proactivity", JSONObject().put("proactiveVideo", true))
         }
 
-        webSocket.send(JSONObject().put("setup", setup).toString())
+        return setup
     }
 
     private fun handleMessage(raw: String) {
@@ -389,8 +408,16 @@ class BidiLiveClient(
         return ws?.send(payload.toString()) == true
     }
 
-    override fun sendToolResult(outcome: ToolCallOutcome) {
-        if (!connected.get()) return
+    override fun sendToolResult(outcome: ToolCallOutcome) = sendToolResults(listOf(outcome))
+
+    /** In one message: after the first answer alone the model starts to talk and act again, and repeats the steps still unanswered. */
+    override fun sendToolResults(outcomes: List<ToolCallOutcome>) {
+        if (!connected.get() || outcomes.isEmpty()) return
+        val responses = JSONArray().apply { outcomes.forEach { put(functionResponse(it)) } }
+        ws?.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses)).toString())
+    }
+
+    private fun functionResponse(outcome: ToolCallOutcome): JSONObject {
         val fnResp = JSONObject()
             .put("id", outcome.callId)
             .put("name", outcome.name)
@@ -413,11 +440,7 @@ class BidiLiveClient(
             lastVideoSentAt.set(System.currentTimeMillis())
         }
 
-        val payload = JSONObject().put(
-            "toolResponse",
-            JSONObject().put("functionResponses", JSONArray().put(fnResp))
-        )
-        ws?.send(payload.toString())
+        return fnResp
     }
 
     override fun disconnect(cleanComplete: Boolean) {
@@ -436,7 +459,7 @@ class BidiLiveClient(
 
     companion object {
         private const val TAG = "BidiLiveClient"
-        private const val WS_BASE =
+        internal const val WS_BASE =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
     }
 }

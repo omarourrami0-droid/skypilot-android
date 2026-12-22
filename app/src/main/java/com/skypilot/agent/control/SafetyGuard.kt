@@ -3,6 +3,7 @@ package com.skypilot.agent.control
 import com.skypilot.agent.accessibility.UiTreeExtractor
 import com.skypilot.agent.config.TrustLevel
 import com.skypilot.agent.i18n.AppStrings
+import com.skypilot.agent.i18n.AutomationStrings
 import org.json.JSONObject
 
 /**
@@ -128,6 +129,8 @@ object SafetyGuard {
         "authenticator", "keepass", "bitwarden", "1password", "protonpass", "passkey", "2fas"
     )
 
+    private val financialHeuristicKeywords = listOf("bank", "banque", "banco", "banca", "wallet", "sparkasse", "paypal")
+
     val protectedSystemSecurityPackages = setOf(
         "com.google.android.permissioncontroller",
         "com.android.permissioncontroller",
@@ -139,7 +142,7 @@ object SafetyGuard {
     private val readOnlyTools = setOf(
         "see_screen", "read_screen_text", "device_status", "list_apps",
         "search_contacts", "resolve_contact", "read_notifications",
-        "recall_notes", "wait_seconds", "update_plan", "read_document"
+        "recall_notes", "list_automations", "wait_seconds", "update_plan", "report_result", "show_me", "use_skill", "read_document"
     )
 
     private val externalOutboxTools = setOf(
@@ -199,8 +202,11 @@ object SafetyGuard {
 
     fun currentTaintSource(): String? = untrustedTaintSource
 
-    fun isSensitiveFinancialPackage(pkg: String): Boolean =
-        pkg.lowercase() in sensitiveFinancialPackages
+    /** The list covers known apps; the keywords cover the thousands of banks it cannot name. */
+    fun isSensitiveFinancialPackage(pkg: String): Boolean {
+        val low = pkg.lowercase()
+        return low in sensitiveFinancialPackages || financialHeuristicKeywords.any { low.contains(it) }
+    }
 
     fun isAuthOrVaultPackage(pkg: String, customProtected: Set<String> = emptySet()): Boolean {
         val low = pkg.lowercase()
@@ -352,7 +358,8 @@ object SafetyGuard {
         }
 
         // 4. Prevent the AI agent from tapping inside SkyPilot's own UI or force-stopping SkyPilot/Shizuku
-        if ("com.skypilot.agent" in allVisible && toolName in selfSettingsProtectTools) {
+        val leavesOwnScreen = toolName == "press_key" && args.optString("key").lowercase() in setOf("home", "recents", "notifications", "quick_settings")
+        if ("com.skypilot.agent" in allVisible && toolName in selfSettingsProtectTools && !leavesOwnScreen) {
             return PolicyDecision(
                 DecisionType.BLOCK,
                 reason = "Self-protection: SkyPilot cannot tap or input inside its own settings or security controls."
@@ -430,6 +437,17 @@ object SafetyGuard {
                     reason = "Sensitive OS settings require confirmation."
                 )
             }
+        }
+
+        // 5d. An automation keeps acting after this conversation ends, so the owner approves each one at every trust level
+        if (toolName == "create_automation") {
+            val s = AutomationStrings.forCode(effLang)
+            return PolicyDecision(
+                DecisionType.REQUIRE_CONFIRMATION,
+                titleArabic = s.confirmTitle,
+                summaryArabic = args.optString(RESOLVED_SUMMARY).ifBlank { args.optString("prompt") },
+                reason = "Automations run without the owner present."
+            )
         }
 
         // 6. External communication (WhatsApp, SMS, notification reply, calls, sharing screenshots)
@@ -516,28 +534,66 @@ object SafetyGuard {
         return PolicyDecision(DecisionType.ALLOW)
     }
 
+    /**
+     * Pressing Enter in a chat box sends the message, so it needs the same approval as the Send button. Search and address
+     * fields only look something up and stay free.
+     */
+    fun evaluateSubmit(
+        fieldLabel: String,
+        fieldResId: String,
+        fieldPackage: String,
+        trustLevel: TrustLevel,
+        langCode: String = "en"
+    ): PolicyDecision {
+        val field = UiTreeExtractor.foldConfusables("$fieldLabel ${fieldResId.substringAfterLast('/')}").replace('_', ' ')
+        val lookup = lookupFieldRegex.containsMatchIn(field)
+        if ((lookup || trustLevel == TrustLevel.FULL_AUTHORITY) && !(isUntrustedTaintActive() && !lookup)) {
+            return PolicyDecision(DecisionType.ALLOW)
+        }
+        val (t, s) = when (AppStrings.resolveEffectiveCode(langCode)) {
+            "ar" -> "تأكيد الإرسال" to "إرسال النص المكتوب في $fieldPackage"
+            "fr" -> "Confirmer l'envoi" to "Envoyer le texte saisi dans $fieldPackage"
+            else -> "Confirm Submit" to "Submit the typed text in $fieldPackage"
+        }
+        return PolicyDecision(
+            DecisionType.REQUIRE_CONFIRMATION,
+            titleArabic = t,
+            summaryArabic = s,
+            reason = "Submitting this field may send a message."
+        )
+    }
+
+    private val lookupFieldRegex =
+        Regex("""\b(?:search|query|find|filter|url|address|omnibox|location|recherche|rechercher|buscar|suche)\w*|بحث|ابحث|العنوان""")
+
+    /** Argument the executor adds after looking up who a message really goes to; never read from the model. */
+    const val RESOLVED_SUMMARY = "_resolved"
+
+    private fun recipientOf(args: JSONObject, name: String): String =
+        args.optString(RESOLVED_SUMMARY).ifBlank { args.optString(name) }
+
     private fun describeSensitiveAction(toolName: String, args: JSONObject, effLang: String): Pair<String, String> = when (effLang) {
         "ar" -> when (toolName) {
-            "whatsapp_send" -> "تأكيد إرسال رسالة واتساب" to "المستلم: ${args.optString("recipient")}\nالنص: ${args.optString("message").take(160)}"
-            "send_sms" -> "تأكيد إرسال رسالة SMS" to "الرقم: ${args.optString("number")}\nالنص: ${args.optString("message").take(160)}"
-            "reply_notification" -> "تأكيد الرد على إشعار" to "الرد: ${args.optString("reply_text").take(160)}"
-            "make_call" -> "تأكيد إجراء مكالمة" to "الاتصال بـ: ${args.optString("target")}"
+            "whatsapp_send" -> "تأكيد إرسال رسالة واتساب" to "المستلم: ${recipientOf(args, "recipient")}\nالنص: ${args.optString("message").take(160)}"
+            "send_sms" -> "تأكيد إرسال رسالة SMS" to "الرقم: ${recipientOf(args, "number")}\nالنص: ${args.optString("message").take(160)}"
+            "reply_notification" -> "تأكيد الرد على إشعار" to "المستلم: ${recipientOf(args, "key")}\nالرد: ${args.optString("reply_text").take(160)}"
+            "make_call" -> "تأكيد إجراء مكالمة" to "الاتصال بـ: ${recipientOf(args, "target")}"
             "share_screenshot" -> "تأكيد مشاركة لقطة شاشة" to "الهدف: ${args.optString("target_app", "قائمة المشاركة")}"
             else -> "تأكيد إجراء حساس" to "$toolName: ${args.toString().take(120)}"
         }
         "fr" -> when (toolName) {
-            "whatsapp_send" -> "Confirmer message WhatsApp" to "Destinataire : ${args.optString("recipient")}\nMessage : ${args.optString("message").take(160)}"
-            "send_sms" -> "Confirmer envoi SMS" to "Numéro : ${args.optString("number")}\nMessage : ${args.optString("message").take(160)}"
-            "reply_notification" -> "Confirmer réponse notification" to "Réponse : ${args.optString("reply_text").take(160)}"
-            "make_call" -> "Confirmer appel téléphonique" to "Appeler : ${args.optString("target")}"
+            "whatsapp_send" -> "Confirmer message WhatsApp" to "Destinataire : ${recipientOf(args, "recipient")}\nMessage : ${args.optString("message").take(160)}"
+            "send_sms" -> "Confirmer envoi SMS" to "Numéro : ${recipientOf(args, "number")}\nMessage : ${args.optString("message").take(160)}"
+            "reply_notification" -> "Confirmer réponse notification" to "Destinataire : ${recipientOf(args, "key")}\nRéponse : ${args.optString("reply_text").take(160)}"
+            "make_call" -> "Confirmer appel téléphonique" to "Appeler : ${recipientOf(args, "target")}"
             "share_screenshot" -> "Confirmer partage capture" to "Cible : ${args.optString("target_app", "Menu de partage")}"
             else -> "Confirmer action sensible" to "$toolName: ${args.toString().take(120)}"
         }
         else -> when (toolName) {
-            "whatsapp_send" -> "Confirm WhatsApp Message" to "To: ${args.optString("recipient")}\nText: ${args.optString("message").take(160)}"
-            "send_sms" -> "Confirm SMS Message" to "To: ${args.optString("number")}\nText: ${args.optString("message").take(160)}"
-            "reply_notification" -> "Confirm Notification Reply" to "Reply: ${args.optString("reply_text").take(160)}"
-            "make_call" -> "Confirm Phone Call" to "Call: ${args.optString("target")}"
+            "whatsapp_send" -> "Confirm WhatsApp Message" to "To: ${recipientOf(args, "recipient")}\nText: ${args.optString("message").take(160)}"
+            "send_sms" -> "Confirm SMS Message" to "To: ${recipientOf(args, "number")}\nText: ${args.optString("message").take(160)}"
+            "reply_notification" -> "Confirm Notification Reply" to "To: ${recipientOf(args, "key")}\nReply: ${args.optString("reply_text").take(160)}"
+            "make_call" -> "Confirm Phone Call" to "Call: ${recipientOf(args, "target")}"
             "share_screenshot" -> "Confirm Screenshot Share" to "Target: ${args.optString("target_app", "Share sheet")}"
             else -> "Confirm Sensitive Action" to "$toolName: ${args.toString().take(120)}"
         }

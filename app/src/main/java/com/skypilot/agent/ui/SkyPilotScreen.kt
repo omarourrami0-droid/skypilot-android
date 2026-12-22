@@ -1,5 +1,8 @@
 package com.skypilot.agent.ui
 
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
+import com.skypilot.agent.i18n.DeckCopy
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -14,8 +17,6 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -55,6 +56,12 @@ interface SkyPilotActions {
     fun onSaveMissionAsRoutine(mission: MissionRecord, onResult: (String) -> Unit)
     fun onRunRoutine(routine: SavedRoutine)
     fun onDeleteRoutine(routineId: String)
+    fun onSetAutomationEnabled(automationId: String, enabled: Boolean)
+    fun onDeleteAutomation(automationId: String)
+    fun onScheduleDaily(prompt: String, hour: Int, minute: Int, onResult: (String) -> Unit)
+    fun onTakeOver()
+    fun onShareFilm(filmId: String)
+    fun onCarryOn()
     fun onDeleteMission(missionId: String)
     fun onClearAllMissions()
     fun onExportMission(mission: MissionRecord)
@@ -70,6 +77,7 @@ interface SkyPilotActions {
     fun onRequestIgnoreBattery()
     fun onAuthenticateSensitiveAction(reason: String, onApproved: () -> Unit, onDenied: (String) -> Unit)
     fun onOpenOemCompatibilitySettings()
+    fun onOpenAppInfo()
     fun onTestUnlockNow(onResult: (String) -> Unit)
     fun onTestShizukuNow(onResult: (String) -> Unit)
     fun onSettingsChanged()
@@ -77,19 +85,24 @@ interface SkyPilotActions {
     fun onLanguageChanged()
 }
 
-/**
- * Flight Deck Root Shell:
- * - Compact widths: borderless 64dp [CockpitNavBar] with spring-sliding indicator pill.
- * - Expanded widths (>= 600dp): [CockpitNavRail] with vertical spring indicator.
- * - Asymmetric tab fade transitions (180ms enter / 120ms exit, instant in reduced motion).
- */
+/** Root: first-run setup, then Home, Activity and Settings. The bar disappears while SkyPilot works. */
 @Composable
 fun SkyPilotRootScreen(
     uiState: SessionUiState,
     prefs: SecurePrefs,
     actions: SkyPilotActions
 ) {
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0=Pilot, 1=Missions, 2=Authority
+    // People who already use the app have consented before and never see the first-run setup.
+    var setupDone by remember { mutableStateOf(prefs.setupDone || prefs.privacyConsentVersion >= SecurePrefs.CURRENT_PRIVACY_CONSENT_VERSION) }
+    if (!setupDone) {
+        Onboarding(uiState, prefs, actions) {
+            prefs.setupDone = true
+            setupDone = true
+        }
+        return
+    }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.HOME) }
     var showModelSheet by remember { mutableStateOf(false) }
     var showPrivacyConsentDialog by remember { mutableStateOf(false) }
     var pendingConsentAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -124,8 +137,23 @@ fun SkyPilotRootScreen(
         }
     }
 
+    // Starting something from Activity shows it at work.
+    val homeActions = remember(gatedActions) {
+        object : SkyPilotActions by gatedActions {
+            override fun onSendText(text: String) {
+                selectedTab = 0
+                gatedActions.onSendText(text)
+            }
+
+            override fun onRunRoutine(routine: SavedRoutine) {
+                selectedTab = 0
+                gatedActions.onRunRoutine(routine)
+            }
+        }
+    }
+
     BackHandler(enabled = selectedTab != 0) {
-        selectedTab = 0
+        if (selectedTab == 2 && settingsPage != SettingsPage.HOME) settingsPage = SettingsPage.HOME else selectedTab = 0
     }
 
     val hasCreds = prefs.hasCredentialsFor(uiState.activeModel)
@@ -137,11 +165,12 @@ fun SkyPilotRootScreen(
         c
     }
 
+    val copy = remember(str.langCode) { DeckCopy.forCode(str.langCode) }
     val navItems = remember(str.langCode, missingSetupCount) {
         listOf(
-            NavDestinationItem(label = str.navPilot, icon = Icons.Rounded.Radar),
-            NavDestinationItem(label = str.navMissions, icon = Icons.Rounded.History),
-            NavDestinationItem(label = str.navAuthority, icon = Icons.Rounded.Tune, badgeCount = missingSetupCount)
+            NavDestinationItem(label = copy.navHome, icon = Icons.Outlined.Home),
+            NavDestinationItem(label = copy.navActivity, icon = Icons.AutoMirrored.Rounded.FormatListBulleted),
+            NavDestinationItem(label = copy.navSettings, icon = Icons.Rounded.Tune, badgeCount = missingSetupCount)
         )
     }
 
@@ -171,11 +200,11 @@ fun SkyPilotRootScreen(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
-                if (!isExpandedWidth) {
+                if (!isExpandedWidth && !(selectedTab == 0 && uiState.isRunning)) {
                     CockpitNavBar(
                         items = navItems,
                         selectedIndex = selectedTab,
-                        onSelect = { selectedTab = it }
+                        onSelect = { selectedTab = it; settingsPage = SettingsPage.HOME }
                     )
                 }
             }
@@ -195,22 +224,26 @@ fun SkyPilotRootScreen(
                     .consumeWindowInsets(innerPadding)
             ) { tab ->
                 when (tab) {
-                    0 -> PilotScreen(
+                    0 -> HomeScreen(
                         uiState = uiState,
                         missingSetupCount = missingSetupCount,
                         actions = gatedActions,
+                        onOpenSetup = {
+                            settingsPage = if (hasCreds) SettingsPage.ACCESS else SettingsPage.MODEL
+                            selectedTab = 2
+                        },
+                        onOpenTrust = {
+                            settingsPage = SettingsPage.HOME
+                            selectedTab = 2
+                        }
+                    )
+
+                    1 -> ActivityScreen(uiState, homeActions, showFeedback)
+
+                    else -> SettingsScreen(
+                        page = settingsPage,
+                        onPage = { settingsPage = it },
                         onOpenModelSheet = { showModelSheet = true },
-                        onNavigateSettings = { selectedTab = 2 },
-                        onNavigateTimeline = { selectedTab = 1 }
-                    )
-
-                    1 -> MissionsScreen(
-                        uiState = uiState,
-                        actions = gatedActions,
-                        onFeedback = showFeedback
-                    )
-
-                    else -> AuthorityScreen(
                         uiState = uiState,
                         prefs = prefs,
                         actions = gatedActions,
@@ -234,27 +267,10 @@ fun SkyPilotRootScreen(
     }
 
     if (showPrivacyConsentDialog) {
-        val effLang = com.skypilot.agent.i18n.AppStrings.resolveEffectiveCode(str.langCode)
-        val (title, body, acceptLbl, cancelLbl) = when (effLang) {
-            "ar" -> listOf(
-                "شفافية الخصوصية والاتصال السحابي",
-                "لتحكم SkyPilot بهاتفك صوتياً وبصرياً، يرسل لقطات الشاشة (المُنقّاة) والصوت إلى مزوّد الذكاء الاصطناعي الذي اخترته (${uiState.activeModel.provider.displayName}).\n\n• تطبيقات البنوك والمصادقة الثنائية ومديري كلمات المرور محمية تلقائياً ولا تُلتقط.\n• جميع مفاتيح API وأكواد القفل مشفّرة محلياً داخل Android Keystore ولا تغادر جهازك.\n• يمكنك الإيقاف فوراً في أي لحظة بزر الطوارئ أو بقول «توقف».",
-                "أوافق وأبدأ",
-                "إلغاء"
-            )
-            "fr" -> listOf(
-                "Confidentialité & Envoi IA",
-                "Pour contrôler votre téléphone, SkyPilot envoie les captures d'écran (masquées) et la voix au fournisseur choisi (${uiState.activeModel.provider.displayName}).\n\n• Banques, 2FA et gestionnaires de mots de passe sont bloqués par le Bouclier.\n• Vos clés API et codes restent chiffrés localement dans Android Keystore.\n• Arrêt instantané via le bouton rouge ou en disant « Stop ».",
-                "Accepter et continuer",
-                "Annuler"
-            )
-            else -> listOf(
-                "Privacy & AI Data Disclosure",
-                "To control your phone, SkyPilot sends redacted screen frames and voice to your selected AI provider (${uiState.activeModel.provider.displayName}).\n\n• Banking, 2FA authenticators, and password managers are automatically shielded.\n• All API keys and unlock credentials stay encrypted locally in Android Keystore.\n• Stop instantly anytime via the red kill switch or by saying \"Stop\".",
-                "Accept & Continue",
-                "Cancel"
-            )
-        }
+        val title = copy.privacyTitle
+        val body = copy.privacyBody(uiState.activeModel.provider.displayName)
+        val acceptLbl = copy.agree
+        val cancelLbl = str.confirmCancelBtn
         AlertDialog(
             onDismissRequest = {
                 showPrivacyConsentDialog = false

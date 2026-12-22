@@ -12,8 +12,8 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="@string/widget_title_text"
-        android:textColor="#F1F5F9"
-        android:textSize="13sp"
+        android:textColor="#F1F5F3"
+        android:textSize="14sp"
         android:textStyle="bold" />
 
     <LinearLayout
@@ -34,8 +34,8 @@
             android:maxLines="1"
             android:paddingHorizontal="6dp"
             android:text="@string/widget_btn_start_text"
-            android:textColor="#FFFFFF"
-            android:textSize="12sp"
+            android:textColor="#14181A"
+            android:textSize="14sp"
             android:textStyle="bold" />
 
         <TextView
@@ -50,8 +50,8 @@
             android:maxLines="1"
             android:paddingHorizontal="6dp"
             android:text="@string/widget_btn_screen_text"
-            android:textColor="#E2E8F0"
-            android:textSize="11.5sp" />
+            android:textColor="#F1F5F3"
+            android:textSize="13sp" />
 
         <TextView
             android:id="@+id/widget_btn_status"
@@ -64,7 +64,7 @@
             android:maxLines="1"
             android:paddingHorizontal="6dp"
             android:text="@string/widget_btn_status_text"
-            android:textColor="#E2E8F0"
-            android:textSize="11.5sp" />
+            android:textColor="#F1F5F3"
+            android:textSize="13sp" />
     </LinearLayout>
 </LinearLayout>

@@ -13,14 +13,18 @@ object InstantCommandRouter {
 
     data class InstantCommand(
         val toolName: String,
-        val arguments: JSONObject,
-        val isStopCommand: Boolean = false
+        val arguments: JSONObject
     )
 
     private val stopPhrases = setOf(
-        "stop", "stop now", "cancel", "abort", "halt",
+        "stop", "stop now", "cancel", "abort", "halt", "wait", "hold on", "صبر", "بلاتي", "attends",
         "توقف", "وقف", "حبس", "صافي وقف", "صافي حبس", "الغاء", "الغاء الامر", "الغاء المهمه",
         "arrete", "stoppe", "annule"
+    )
+
+    /** Words that may stand next to a stop word without changing what it means. */
+    private val stopCompany = setOf(
+        "ok", "okay", "now", "please", "it", "that", "hey", "no", "enough", "صافي", "دابا", "الان", "خلاص", "عافاك", "عفاك", "لا", "maintenant", "non", "ca", "suffit"
     )
 
     private val scrollDownPhrases = setOf(
@@ -112,7 +116,11 @@ object InstantCommandRouter {
 
     fun isSpokenStop(rawText: String): Boolean {
         val norm = normalizePhrase(rawText)
-        return norm.isNotEmpty() && norm in stopPhrases
+        if (norm.isEmpty()) return false
+        if (norm in stopPhrases) return true
+        // "Stop stop stop", "صافي، stop دابا": people repeat the word and mix languages when they are in a hurry.
+        val words = norm.split(Regex("[^\\p{L}\\p{N}']+")).filter { it.isNotEmpty() }
+        return words.size <= 20 && words.any { it in stopPhrases } && words.all { it in stopPhrases || it in stopCompany }
     }
 
     fun match(rawText: String): InstantCommand? {
@@ -121,7 +129,6 @@ object InstantCommandRouter {
         if (norm.isEmpty()) return null
 
         return when (norm) {
-            in stopPhrases -> InstantCommand("stop", JSONObject(), isStopCommand = true)
             in scrollDownPhrases -> InstantCommand("scroll", JSONObject().put("direction", "down").put("amount", "medium"))
             in scrollUpPhrases -> InstantCommand("scroll", JSONObject().put("direction", "up").put("amount", "medium"))
             in backPhrases -> InstantCommand("press_key", JSONObject().put("key", "back"))

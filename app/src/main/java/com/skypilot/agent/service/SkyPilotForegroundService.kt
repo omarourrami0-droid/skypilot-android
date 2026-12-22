@@ -1,6 +1,7 @@
 package com.skypilot.agent.service
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
@@ -25,14 +26,23 @@ import com.skypilot.agent.R
 import com.skypilot.agent.SkyPilotApp
 import com.skypilot.agent.accessibility.SkyPilotAccessibilityService
 import com.skypilot.agent.audio.LiveAudioEngine
+import com.skypilot.agent.automation.Automation
+import com.skypilot.agent.automation.AutomationRunner
+import com.skypilot.agent.automation.AutomationScheduler
+import com.skypilot.agent.automation.AutomationStore
+import com.skypilot.agent.automation.AutomationTrigger
 import com.skypilot.agent.config.AiProvider
 import com.skypilot.agent.config.LiveModel
 import com.skypilot.agent.config.SecurePrefs
+import com.skypilot.agent.config.TestTrace
 import com.skypilot.agent.control.DocumentAnalyzer
+import com.skypilot.agent.control.InstalledApps
 import com.skypilot.agent.control.InstantCommandRouter
 import com.skypilot.agent.control.PhoneToolExecutor
 import com.skypilot.agent.control.SafetyGuard
 import com.skypilot.agent.i18n.AppStrings
+import com.skypilot.agent.i18n.AutomationStrings
+import com.skypilot.agent.i18n.DeckCopy
 import com.skypilot.agent.live.AgentPhase
 import com.skypilot.agent.live.AgentStateStore
 import com.skypilot.agent.live.BidiLiveClient
@@ -41,18 +51,29 @@ import com.skypilot.agent.live.LiveSessionClient
 import com.skypilot.agent.live.LiveSessionConfig
 import com.skypilot.agent.live.LiveSessionListener
 import com.skypilot.agent.live.LogEntry
+import com.skypilot.agent.live.MissionOutcome
 import com.skypilot.agent.live.MissionRecord
+import com.skypilot.agent.live.PlanStep
+import com.skypilot.agent.live.ResultJudge
+import com.skypilot.agent.live.TaskDriver
 import com.skypilot.agent.live.MissionStepSummary
 import com.skypilot.agent.live.OpenAIRealtimeClient
+import com.skypilot.agent.live.ToolCallOutcome
 import com.skypilot.agent.live.ToolCallRequest
 import com.skypilot.agent.live.ToolDefinitions
+import com.skypilot.agent.live.ToolResultBatch
 import com.skypilot.agent.live.UniversalVisionClient
 import com.skypilot.agent.overlay.FloatingHudController
+import com.skypilot.agent.record.Films
+import com.skypilot.agent.record.MissionFilm
 import com.skypilot.agent.security.SecretRedactor
 import com.skypilot.agent.shizuku.ShizukuBridge
+import com.skypilot.agent.skills.SkillStore
 import com.skypilot.agent.storage.MissionHistoryStore
 import com.skypilot.agent.widget.SkyPilotWidgetProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -62,7 +83,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -126,6 +149,42 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
     @Volatile
     private var audioEngine: LiveAudioEngine? = null
 
+    /** The automation behind the current session, or null when the owner started it. */
+    @Volatile
+    private var runningAutomation: Automation? = null
+
+    private val toolResults = ToolResultBatch()
+    private val taskDriver = TaskDriver()
+
+    @Volatile
+    private var film: MissionFilm? = null
+    private var currentFilmAtMs = 0
+
+    /** Outlives the session, so that the last seconds of a film are written after the user pressed stop. */
+    private val filmScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val resultJudge = ResultJudge { prefs.apiKeyFor(AiProvider.GEMINI) }
+    private var nudgeJob: Job? = null
+
+    /** Set by report_result: whether the task was completed, and the sentence shown in Activity. */
+    @Volatile
+    private var reportedResult: Pair<Boolean, String>? = null
+
+    /** What the user asked before taking the phone over, so SkyPilot can carry on with it. */
+    private var interruptedPrompt: String = ""
+
+    /** An automation that runs inside a session the user had left open; that session stays open afterwards. */
+    @Volatile
+    private var guestAutomation: Automation? = null
+
+    @Volatile
+    private var lastModelReply: String = ""
+
+    private var automationWatchJob: Job? = null
+
+    /** Set by "stop" and cleared by the next command: until then no tool may run, whatever the model asks for. */
+    private val halted = AtomicBoolean(false)
+    private val toolJobs: MutableSet<Job> = ConcurrentHashMap.newKeySet()
+
     @Volatile
     private var pendingTextCommand: String? = null
 
@@ -178,7 +237,11 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
                     }
                     Log.d(TAG, "Screen off: paused vision polling")
                 }
-                Intent.ACTION_USER_PRESENT -> {
+                // USER_PRESENT is not sent when there is no lock screen or the phone wakes within its grace period.
+                Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON -> {
+                    if (intent.action == Intent.ACTION_SCREEN_ON &&
+                        getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+                    ) return
                     screenOffPaused = false
                     if (!userRequestedStop.get() && !isStopping.get() &&
                         liveClient?.isConnected() == true && visionActive.get()
@@ -196,6 +259,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        filmScope.launch(Dispatchers.IO) { Films.recover(applicationContext) }
         prefs = SecurePrefs(this)
         historyStore = MissionHistoryStore(this, prefs).also { store ->
             serviceScope.launch {
@@ -223,7 +287,9 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             },
             onToggleMute = { toggleMute() },
             onToggleVision = { toggleVisionStream() },
-            onEmergencyStop = { stopLiveSession() }
+            onEmergencyStop = { stopLiveSession() },
+            onTakeOver = { takeOver() },
+            onCarryOn = { carryOn() }
         )
         toolExecutor = PhoneToolExecutor(
             context = this,
@@ -232,19 +298,42 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             onHudHideForCapture = { hide -> hud?.setTemporarilyHidden(hide) },
             onPreTapAim = { x, y, lbl -> hud?.showPreTapAim(x, y, lbl) },
             onSwipeTrail = { x1, y1, x2, y2 -> hud?.showSwipeTrail(x1, y1, x2, y2) },
-            onRequestConfirmation = { title, summary, destructive ->
+            onRequestConfirmation = { title, summary, destructive, toolName ->
                 val h = hud
                 if (h != null) {
-                    AgentStateStore.update { it.copy(currentActionBanner = str().waitingConfirmBanner) }
+                    val waiting = str().waitingConfirmBanner
+                    val before = AgentStateStore.state.value.currentActionBanner
+                    AgentStateStore.update { it.copy(currentActionBanner = waiting, needsUser = true) }
                     syncHud()
-                    h.requestConfirmation(title, summary, destructive)
+                    try {
+                        h.requestConfirmation(title, summary, destructive, toolName = toolName)
+                    } finally {
+                        AgentStateStore.update {
+                            it.copy(currentActionBanner = if (it.currentActionBanner == waiting) before else it.currentActionBanner, needsUser = false)
+                        }
+                        syncHud()
+                    }
                 } else {
-                    FloatingHudController.ConfirmationOutcome.CANCELLED
+                    FloatingHudController.ConfirmationOutcome.NOT_SHOWN
                 }
             },
             onStepRecorded = { step ->
-                if (currentMissionId.isEmpty()) beginNewMission(str().notifTitle)
+                if (currentMissionId.isEmpty()) startMissionRecord(str().notifTitle)
                 currentMissionSteps.add(step)
+            },
+            onShowMe = { x, y, caption -> hud?.showMe(x, y, caption) },
+            refusalFor = { tool -> taskDriver.refusal(tool, AgentStateStore.userSpokeAtMs) },
+            onResultReported = { completed, text, blocker, screen ->
+                reportedResult = completed to text
+                val canJudge = screen != null && canJudge()
+                when (val reply = taskDriver.onReport(completed, blocker, hasJudge = canJudge || screen == null)) {
+                    is TaskDriver.Reply.NotYet -> {
+                        Log.i(TAG, "Report completed=$completed not accepted yet")
+                        reply.instruction
+                    }
+                    TaskDriver.Reply.Accepted ->
+                        null.also { if (completed && canJudge && taskDriver.wasRealTask) checkAfterwards(text, screen) }
+                }
             },
             onToolVisualFrameSent = {
                 lastToolVisualAtMs = System.currentTimeMillis()
@@ -254,6 +343,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
+        TestTrace.refresh(this)
         if (!isForegroundActive && (
                 action == ACTION_START ||
                 action == ACTION_SEND_TEXT ||
@@ -262,16 +352,22 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             )
         ) {
             val status = currentNotifStatusText.ifBlank {
-                String.format(str().notifConnectingFmt, prefs.model.displayName)
+                String.format(str().notifConnectingFmt, sessionModel().displayName)
             }
             promoteForeground(status)
         }
 
         when (action) {
+            ACTION_RUN_AUTOMATION -> startAutomation(
+                intent.getStringExtra(EXTRA_AUTOMATION_ID).orEmpty(),
+                intent.getIntExtra(EXTRA_AUTOMATION_ATTEMPT, 0)
+            )
             ACTION_START -> startLiveSession()
             ACTION_STOP -> stopLiveSession()
             ACTION_TOGGLE_MUTE -> toggleMute()
             ACTION_TOGGLE_VISION -> toggleVisionStream()
+            ACTION_TAKE_OVER -> takeOver()
+            ACTION_CARRY_ON -> carryOn()
             ACTION_SEND_TEXT -> {
                 val txt = intent.getStringExtra(EXTRA_TEXT).orEmpty().trim()
                 // Routine replays carry a semantic hint for the model only; history, log and caption show the clean prompt.
@@ -316,9 +412,114 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         return START_NOT_STICKY
     }
 
+    /** Full Duplex accepts speech only, so an unattended run falls back to the text-capable live model. */
+    private fun sessionModel(): LiveModel {
+        val chosen = if (runningAutomation != null && prefs.model == LiveModel.GEMINI_LIVE_DUPLEX_1) LiveModel.GEMINI_LIVE_1 else prefs.model
+        // The free tier allows few requests a day for some models. Until they are back, the one without a daily limit does the work.
+        return if (chosen.provider == AiProvider.GEMINI && prefs.usedUpUntil(chosen.id) > System.currentTimeMillis()) LiveModel.GEMINI_4_LIVE else chosen
+    }
+
+    /** True when the daily allowance of the current model is used up and another one can take over right away. */
+    private fun switchToSpareModel(reason: String): Boolean {
+        val current = sessionModel()
+        if (current.provider != AiProvider.GEMINI || current == LiveModel.GEMINI_4_LIVE || !isDailyLimit(reason)) return false
+        prefs.markUsedUp(current.id, System.currentTimeMillis() + waitFromMessage(reason))
+        val spare = sessionModel()
+        Log.i(TAG, "Daily limit of ${current.id} reached, continuing with ${spare.id}")
+        AgentStateStore.appendLog(LogEntry.Role.SYSTEM, String.format(str().dailyLimitSwitchFmt, current.displayName, spare.displayName))
+        synchronized(sessionTransitionLock) {
+            visionStreamJob?.cancel()
+            visionStreamJob = null
+            reconnectJob?.cancel()
+            reconnectJob = serviceScope.launch {
+                val old = synchronized(sessionTransitionLock) { liveClient.also { liveClient = null } } // its session belongs to the other model
+                old?.disconnect(cleanComplete = false)
+                performReconnect()
+            }
+        }
+        return true
+    }
+
+    private fun startAutomation(automationId: String, attempt: Int) {
+        if (liveClient != null || isStopping.get()) {
+            if (!isForegroundActive) promoteForeground(str().notifTitle, useMicrophone = false)
+            serviceScope.launch {
+                AutomationStore(prefs).load().firstOrNull { it.id == automationId }?.let { runInOpenSession(it, attempt) }
+            }
+            return
+        }
+        val automation = AutomationStore(prefs).load().firstOrNull { it.id == automationId }
+        // The system requires startForeground() even when there turns out to be nothing to do.
+        runningAutomation = automation
+        promoteForeground(automation?.prompt?.take(60) ?: str().notifTitle, useMicrophone = false)
+        if (automation == null) {
+            demoteForeground()
+            stopSelf()
+            return
+        }
+        lastModelReply = ""
+        pendingTextCommand = "${automation.prompt}\n[Unattended automation: nobody is watching or listening. Do not ask questions. " +
+            "Wake the phone if needed, finish the task, then reply with a one-sentence result.]"
+        pendingDisplayText = automation.prompt
+        startLiveSession()
+        if (liveClient == null) {
+            finishAutomation(AgentStateStore.state.value.lastError.orEmpty(), success = false)
+            return
+        }
+        if (automation.trigger is AutomationTrigger.OnNotification) {
+            // Someone else's message started this run, so outbound actions still need the owner.
+            SafetyGuard.markUntrustedRead("notification_trigger")
+            AgentStateStore.update { it.copy(untrustedTaintActive = true) }
+        }
+        automationWatchJob = serviceScope.launch {
+            delay(AUTOMATION_TIMEOUT_MS)
+            finishAutomation(AutomationStrings.forCode(prefs.uiLanguage).timedOut, success = false)
+        }
+    }
+
+    /** People leave sessions open. Use an idle one, and wait for a busy one, rather than dropping the run. */
+    private fun runInOpenSession(automation: Automation, attempt: Int) {
+        val idle = liveClient?.isConnected() == true && toolJobs.isEmpty() && runningAutomation == null && guestAutomation == null &&
+            hud?.isConfirmationPending() != true && AgentStateStore.state.value.phase == AgentPhase.LISTENING
+        when {
+            idle -> {
+                if (automation.trigger is AutomationTrigger.OnNotification) {
+                    SafetyGuard.markUntrustedRead("notification_trigger")
+                    AgentStateStore.update { it.copy(untrustedTaintActive = true) }
+                }
+                lastModelReply = ""
+                guestAutomation = automation
+                sendTextCommand(
+                    "${automation.prompt}\n[Automation the user set up earlier. Do not ask questions. Finish it, then reply with a one-sentence result.]",
+                    automation.prompt
+                )
+            }
+            automation.trigger is AutomationTrigger.AtTime && attempt < AutomationScheduler.MAX_ATTEMPTS ->
+                AutomationScheduler.retryLater(this, automation.id, attempt + 1)
+            else -> AutomationRunner.notify(this, automation, AutomationStrings.forCode(prefs.uiLanguage).busy)
+        }
+    }
+
+    /** Reports the outcome once and closes the unattended session. */
+    private fun finishAutomation(detail: String, success: Boolean) {
+        val automation = synchronized(sessionTransitionLock) {
+            runningAutomation.also { runningAutomation = null }
+        } ?: return
+        val s = AutomationStrings.forCode(prefs.uiLanguage)
+        val text = if (success) detail.ifBlank { s.finished } else "${s.failed} $detail".trim()
+        AutomationRunner.notify(this, automation, text)
+        flushCurrentMissionIfNeeded(if (success) str().missionDoneOutcome else str().missionErrorOutcome, success)
+        // Last on purpose: this may run inside automationWatchJob.
+        stopLiveSession()
+        automationWatchJob?.cancel()
+        automationWatchJob = null
+    }
+
     private fun startLiveSession() {
         synchronized(sessionTransitionLock) {
             if (liveClient != null || isStopping.get()) return
+            halted.set(false)
+            toolResults.reset()
             userRequestedStop.set(false)
             awaitingNetworkRestore.set(false)
             screenOffPaused = false
@@ -334,7 +535,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         synchronized(callDedupLock) { processedCallIds.clear() }
 
         val s = str()
-        val model = prefs.model
+        val model = sessionModel()
         if (!prefs.hasCredentialsFor(model)) {
             pendingTextCommand = null
             AgentStateStore.update {
@@ -352,7 +553,8 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         val key = prefs.activeApiKeyFor(model)
 
         val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (!hasMic) {
+        // A typed command works without the microphone; only a voice session needs it.
+        if (!hasMic && runningAutomation == null && pendingTextCommand == null) {
             pendingTextCommand = null
             AgentStateStore.update {
                 it.copy(
@@ -372,6 +574,9 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             ShizukuBridge.ensureUserServiceBound()
         }
 
+        serviceScope.launch { InstalledApps.launchable(applicationContext) } // so the first "open ..." is fast
+        if (canJudge()) serviceScope.launch { resultJudge.warmUp() }
+
         acquireWakeLock()
         registerNetworkCallback()
         registerScreenReceiver()
@@ -382,8 +587,8 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
 
         val connectingStatus = String.format(s.notifConnectingFmt, model.displayName)
         currentNotifStatusText = connectingStatus
-        promoteForeground(connectingStatus)
-        hud?.configureVisuals(edgeGlow = prefs.edgeGlowEnabled, aimReticle = prefs.aimReticleEnabled)
+        promoteForeground(connectingStatus, useMicrophone = hasMic && runningAutomation == null)
+        hud?.configureVisuals(edgeGlow = prefs.edgeGlowEnabled, aimReticle = prefs.aimReticleEnabled, pointerTravelMs = prefs.pointerTravelMs, small = prefs.smallBar)
         if (prefs.floatingHudEnabled) {
             hud?.show()
         }
@@ -402,6 +607,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
                 trustLevel = prefs.trustLevel,
                 untrustedTaintActive = false,
                 planSteps = emptyList(),
+                stepCount = 0,
                 sessionStartedAtMs = System.currentTimeMillis(),
                 currentActionBanner = connectingStatus,
                 liveCaption = "",
@@ -423,7 +629,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
     }
 
     private fun connectLiveClient(apiKey: String) {
-        val model = prefs.model
+        val model = sessionModel()
         val thinking = prefs.thinkingLevel.effectiveFor(model)
         val customModel = when (model.provider) {
             AiProvider.OPENROUTER -> prefs.openRouterModelId
@@ -442,7 +648,8 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
                 trustLevel = prefs.trustLevel,
                 savedMemory = if (prefs.sendMemoryNotesToCloud) prefs.getAllNotes() else emptyMap(),
                 uiLanguageCode = prefs.uiLanguage,
-                spokenLanguageCode = prefs.languageCode
+                spokenLanguageCode = prefs.languageCode,
+                skills = SkillStore(this, prefs).enabled().filter { it.app.isEmpty() }.associate { it.name to it.description }
             ),
             googleSearchEnabled = prefs.googleSearchEnabled,
             proactiveVideo = prefs.proactiveVideo,
@@ -450,7 +657,8 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             customModelId = customModel,
             customBaseUrl = prefs.customBaseUrl,
             openaiVoiceName = prefs.openaiVoiceName,
-            extraSecretsProvider = { prefs.allConfiguredSecrets() }
+            extraSecretsProvider = { prefs.allConfiguredSecrets() },
+            voiceEnabled = runningAutomation == null && hasMicPermission()
         )
 
         val client: LiveSessionClient = when (model.protocol) {
@@ -470,14 +678,17 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         client.connect()
     }
 
+    private fun hasMicPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
     private fun startAudioAndVision() {
         if (userRequestedStop.get() || isStopping.get()) return
-        val model = prefs.model
+        val model = sessionModel()
         val isDuplex = model == LiveModel.GEMINI_LIVE_DUPLEX_1
         val managedVoice = liveClient?.usesManagedVoiceLoop() == true
 
         val needEngine = synchronized(sessionTransitionLock) {
-            !managedVoice && !userRequestedStop.get() && !isStopping.get() && liveClient != null && audioEngine == null
+            runningAutomation == null && !managedVoice && hasMicPermission() && !userRequestedStop.get() && !isStopping.get() && liveClient != null && audioEngine == null
         }
         if (needEngine) {
             val engine = LiveAudioEngine(
@@ -551,7 +762,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             visionStreamJob = serviceScope.launch {
                 var lastHash = 0
                 var lastSentAt = 0L
-                val isDuplex = prefs.model == LiveModel.GEMINI_LIVE_DUPLEX_1
+                val isDuplex = sessionModel() == LiveModel.GEMINI_LIVE_DUPLEX_1
 
                 delay(450)
                 while (isActive && !userRequestedStop.get() && !isStopping.get() &&
@@ -571,6 +782,8 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
                                 (lastSentAt == 0L || newHash != lastHash || (isDuplex && periodicDue))
                             if (shouldPush) {
                                 liveClient?.sendVideoFrame(jpeg)
+                                TestTrace.frameSent(jpeg, "stream")
+                                AgentStateStore.showLiveView(jpeg)
                                 lastHash = newHash
                                 lastSentAt = System.currentTimeMillis()
                                 AgentStateStore.update { it.copy(framesSent = it.framesSent + 1) }
@@ -583,13 +796,30 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         }
     }
 
+    /** A new command from the owner: lifts a previous "stop" and forgets the repeat counters of the last task. */
     private fun beginNewMission(prompt: String) {
+        halted.set(false)
+        toolExecutor.resetLoopGuard()
+        // More words during an unfinished task ("continue") belong to it, so its steps and result stay one mission.
+        val continues = taskDriver.onRequest(prompt)
+        if (!continues || currentMissionId.isEmpty()) startMissionRecord(if (continues) taskDriver.title else prompt)
+    }
+
+    private fun startMissionRecord(prompt: String) {
         flushCurrentMissionIfNeeded()
         synchronized(missionLock) {
             currentMissionId = "m_${UUID.randomUUID().toString().take(8)}"
             currentMissionPrompt = prompt.trim().take(180)
             currentMissionStartMs = System.currentTimeMillis()
             currentMissionSteps.clear()
+            reportedResult = null
+            lastModelReply = ""
+            val running = film?.takeIf { it.open }
+            currentFilmAtMs = running?.nextTask(currentMissionPrompt) ?: 0
+            if (running == null) {
+                film = if (!prefs.filmMissions) null else MissionFilm(this, currentMissionId, currentMissionPrompt) { toolExecutor.isScreenPrivate() }
+                    .also { it.start(filmScope) }
+            }
         }
     }
 
@@ -600,15 +830,25 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             if (id.isEmpty() || currentMissionSteps.isEmpty()) return
             val s = str()
             val label = outcomeLabel ?: s.missionDoneOutcome
+            val reported = reportedResult
+            val key = MissionOutcome.decide(
+                AppStrings.outcomeKeyFor(label, success),
+                reportedDone = reported?.first,
+                lastStepVerified = currentMissionSteps.last().verified
+            )
             record = MissionRecord(
                 id = id,
                 startedAtMs = currentMissionStartMs,
                 prompt = currentMissionPrompt.ifBlank { s.notifTitle },
                 outcomeLabel = label,
                 steps = currentMissionSteps.toList(),
-                success = success,
-                outcomeKey = AppStrings.outcomeKeyFor(label, success)
+                success = key == MissionOutcome.DONE,
+                outcomeKey = key,
+                result = reported?.second?.ifBlank { null } ?: lastModelReply.take(300),
+                filmId = film?.id.orEmpty(),
+                filmAtMs = currentFilmAtMs
             )
+            film?.taskDone(record.outcomeKey, record.result)
             currentMissionId = ""
             currentMissionSteps.clear()
         }
@@ -628,6 +868,14 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         if (!client.isConnected()) return
         val s = str()
         val shown = AppStrings.cleanMissionPrompt(displayText).ifBlank { text }
+        TestTrace.said("USER", shown)
+
+        if (AgentStateStore.state.value.handedOver) AgentStateStore.update { it.copy(handedOver = false) }
+        if (InstantCommandRouter.isSpokenStop(shown)) {
+            AgentStateStore.appendLog(LogEntry.Role.USER, shown)
+            abortTask()
+            return
+        }
 
         // 0ms local instant command fast-path (still routed through SafetyGuard inside toolExecutor)
         if (prefs.instantCommandsEnabled && displayText == text) {
@@ -640,15 +888,17 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             }
         }
 
+        // Before sending: the first tool call can arrive while sendTextTurn() is still returning.
+        beginNewMission(shown)
         val sent = client.sendTextTurn(text)
         if (sent) {
-            beginNewMission(shown)
             AgentStateStore.appendLog(LogEntry.Role.USER, shown)
             AgentStateStore.update {
                 it.copy(
                     phase = AgentPhase.THINKING,
                     currentActionBanner = s.thinkingCommandBanner,
                     liveCaption = shown,
+                    stepCount = 0,
                     planSteps = emptyList()
                 )
             }
@@ -670,7 +920,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         }
         AgentStateStore.appendLog(LogEntry.Role.TOOL, "⚡ $label", req.name)
         syncHud()
-        serviceScope.launch {
+        launchToolJob {
             toolMutex.withLock {
                 if (userRequestedStop.get() || isStopping.get()) return@withLock
                 val outcome = toolExecutor.execute(req)
@@ -687,6 +937,58 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         }
     }
 
+    private fun launchToolJob(block: suspend CoroutineScope.() -> Unit) {
+        val job = serviceScope.launch(start = CoroutineStart.LAZY, block = block)
+        toolJobs.add(job)
+        job.invokeOnCompletion { toolJobs.remove(job) }
+        job.start()
+    }
+
+    /** "Stop": ends the running tool, everything queued behind it, any open confirmation and the model's answer. */
+    private fun abortTask() {
+        halted.set(true)
+        taskDriver.drop()
+        nudgeJob?.cancel()
+        hud?.cancelPendingConfirmation()
+        liveClient?.cancelTurn()
+        toolJobs.forEach { it.cancel() }
+        audioEngine?.flushPlayback()
+        flushCurrentMissionIfNeeded(str().missionEndedOutcome, success = false)
+        AgentStateStore.update {
+            it.copy(phase = AgentPhase.LISTENING, currentActionBanner = str().listeningToYouBanner, planSteps = emptyList())
+        }
+        syncHud()
+    }
+
+    /** Hands the phone to the user without closing the session: the running task stops and is remembered. */
+    private fun takeOver() {
+        if (liveClient == null) return
+        interruptedPrompt = currentMissionPrompt
+        abortTask()
+        AgentStateStore.update { it.copy(handedOver = true, currentActionBanner = DeckCopy.forCode(prefs.uiLanguage).yourTurn) }
+        syncHud()
+    }
+
+    private fun carryOn() {
+        if (!AgentStateStore.state.value.handedOver) return
+        AgentStateStore.update { it.copy(handedOver = false) }
+        val task = interruptedPrompt.ifBlank { return syncHud() }
+        sendTextCommand(
+            "$task\n[You were doing this when the user took the phone over and changed something by hand. Look at the screen first, then finish what is still missing.]",
+            task
+        )
+    }
+
+    private fun cancelledOutcome(request: ToolCallRequest) = ToolCallOutcome(
+        callId = request.callId,
+        name = request.name,
+        isError = true,
+        resultJson = JSONObject()
+            .put("ok", false)
+            .put("cancelled_by_user", true)
+            .put("error", "The user said stop. Abandon this task and wait for a new command.")
+    )
+
     private fun toggleMute() {
         val next = !muted.get()
         muted.set(next)
@@ -702,6 +1004,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
     private fun toggleVisionStream() {
         val next = !visionActive.get()
         visionActive.set(next)
+        if (!next) liveClient?.clearVideoFrame()
         AgentStateStore.update { it.copy(isVisionStreaming = next) }
         val s = str()
         AgentStateStore.appendLog(LogEntry.Role.SYSTEM, if (next) s.visionEnabledLog else s.visionDisabledLog)
@@ -722,6 +1025,13 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             userRequestedStop.set(true)
             awaitingNetworkRestore.set(false)
             pendingTextCommand = null
+            taskDriver.drop()
+            nudgeJob?.cancel()
+            // Stopped by hand: the owner is present, so no result notification.
+            runningAutomation = null
+            guestAutomation = null
+            automationWatchJob?.cancel()
+            toolJobs.forEach { it.cancel() }
             reconnectJob?.cancel()
             reconnectJob = null
             networkWaitTimeoutJob?.cancel()
@@ -747,6 +1057,8 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         serviceScope.launch(Dispatchers.IO) {
             try {
                 flushCurrentMissionIfNeeded(str().missionEndedOutcome, success = true)
+                film?.finish()
+                film = null
                 eng?.stop()
                 client?.disconnect(cleanComplete = true)
             } finally {
@@ -774,7 +1086,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
 
         Log.i(TAG, "Connected sessionId=$sessionId")
         val s = str()
-        val activeStatus = String.format(s.notifActiveFmt, prefs.model.displayName)
+        val activeStatus = String.format(s.notifActiveFmt, sessionModel().displayName)
         currentNotifStatusText = activeStatus
         AgentStateStore.update {
             it.copy(
@@ -793,6 +1105,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         val queuedDisplay = pendingDisplayText
         pendingTextCommand = null
         pendingDisplayText = null
+        if (queued.isNullOrBlank()) taskDriver.onReconnected()?.let { sendBackToWork(it) }
         if (!queued.isNullOrBlank()) {
             serviceScope.launch {
                 delay(220)
@@ -834,23 +1147,13 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         if (userRequestedStop.get() || isStopping.get()) return
         val cleaned = text.replace(Regex("\\s+"), " ").trim()
         if (cleaned.isEmpty()) return
+        TestTrace.said(if (source == "user") "USER" else "SKYPILOT", cleaned)
+        film?.let { if (source == "user") it.userSaid(cleaned) else it.skyPilotSaid(cleaned) }
         if (source == "user") {
-            // 1. Spoken Stop-Word Kill Switch (immediately halts active playback / task)
-            if (prefs.spokenStopWordEnabled && InstantCommandRouter.isSpokenStop(cleaned)) {
-                audioEngine?.flushPlayback()
-                AgentStateStore.appendLog(LogEntry.Role.USER, "${str().roleUser}: $cleaned")
-                AgentStateStore.update {
-                    it.copy(phase = AgentPhase.LISTENING, currentActionBanner = str().listeningToYouBanner)
-                }
-                syncHud()
-                return
-            }
-
-            // 2. App-verified voice confirmation (disabled automatically for destructive actions in HUD)
-            if (hud?.tryResolveConfirmationFromUserSpeech(cleaned) == true) {
-                AgentStateStore.appendLog(LogEntry.Role.USER, "${str().roleUser}: $cleaned")
-                return
-            }
+            if (handleControlSpeech(cleaned)) return
+            // Any other words are a new request, so tools may run again.
+            halted.set(false)
+            if (AgentStateStore.state.value.handedOver) AgentStateStore.update { it.copy(handedOver = false) }
 
             if (isFinal && cleaned.length > 2) {
                 // Security H7: Only clear untrusted prompt-injection taint on deliberate owner utterance while idle/listening
@@ -874,6 +1177,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
                     )
                     if (d.action == TranscriptMissionAction.APPEND) {
                         currentMissionPrompt = d.mergedPrompt
+                        taskDriver.onRequest(d.mergedPrompt)
                     }
                     lastUserTranscriptAtMs = now
                     d
@@ -884,10 +1188,41 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             }
         }
 
+        if (source != "user") lastModelReply = cleaned
         val role = if (source == "user") LogEntry.Role.USER else LogEntry.Role.MODEL
         AgentStateStore.appendLog(role, cleaned)
         AgentStateStore.update { it.copy(liveCaption = cleaned) }
         syncHud()
+    }
+
+    /** Stop words and confirmation answers are handled by the app and never reach the model. */
+    private fun handleControlSpeech(cleaned: String): Boolean {
+        val stopping = prefs.spokenStopWordEnabled && InstantCommandRouter.isSpokenStop(cleaned)
+        // The stop word also answers an open confirmation, including those that voice may not approve.
+        if (!stopping && hud?.tryResolveConfirmationFromUserSpeech(cleaned) != true) return false
+        AgentStateStore.appendLog(LogEntry.Role.USER, "${str().roleUser}: $cleaned")
+        if (stopping) abortTask()
+        return true
+    }
+
+    override fun onDeviceSpeech(text: String): Boolean {
+        val cleaned = text.trim()
+        if (userRequestedStop.get() || isStopping.get() || cleaned.isEmpty()) return true
+        if (handleControlSpeech(cleaned)) return true
+        onTranscript("user", cleaned, true)
+        return false
+    }
+
+    override fun onTurnFailed(message: String) {
+        if (userRequestedStop.get() || isStopping.get()) return
+        val safe = SecretRedactor.redactErrorMessage(message, prefs.allConfiguredSecrets())
+        AgentStateStore.appendLog(LogEntry.Role.ERROR, safe)
+        flushCurrentMissionIfNeeded(str().missionErrorOutcome, success = false)
+        AgentStateStore.update {
+            it.copy(phase = AgentPhase.LISTENING, currentActionBanner = safe.take(140), lastError = safe)
+        }
+        syncHud()
+        finishAutomation(safe, success = false)
     }
 
     override fun onInterrupted() {
@@ -920,7 +1255,9 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             return
         }
 
+        Log.i(TAG, "Tool call received: ${request.name}, open calls=${toolResults.received()}")
         val label = friendlyToolArabic(request)
+        film?.step(label)
         AgentStateStore.update {
             it.copy(
                 phase = AgentPhase.ACTING,
@@ -931,16 +1268,30 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         AgentStateStore.appendLog(LogEntry.Role.TOOL, label, request.name)
         syncHud()
 
-        serviceScope.launch {
-            toolMutex.withLock {
-                if (userRequestedStop.get() || isStopping.get()) return@withLock
-                val outcome = toolExecutor.execute(request)
-                if (userRequestedStop.get() || isStopping.get()) return@withLock
+        launchToolJob {
+            val finished = try {
+                toolMutex.withLock { if (halted.get()) null else toolExecutor.execute(request) }
+            } catch (_: CancellationException) {
+                null
+            }
+            // Every call gets an answer, even a cancelled one: the APIs reject a turn with a missing result.
+            val outcome = finished ?: cancelledOutcome(request)
+            taskDriver.onAction(request.name, outcome.resultJson.optBoolean("screen_changed", outcome.resultJson.optBoolean("ok")))
+            taskDriver.budgetHint()?.let { outcome.resultJson.put("budget", it) }
+            val answers = toolResults.finished(outcome)
+            run {
+                if (userRequestedStop.get() || isStopping.get()) return@run
                 if (outcome.inlineJpegBytes != null) {
                     lastToolVisualAtMs = System.currentTimeMillis()
                     AgentStateStore.update { it.copy(framesSent = it.framesSent + 1) }
                 }
-                liveClient?.sendToolResult(outcome)
+                liveClient?.sendToolResults(answers)
+                answers.forEach { answer ->
+                    answer.inlineJpegBytes?.let {
+                        TestTrace.frameSent(it, answer.name)
+                        AgentStateStore.showLiveView(it)
+                    }
+                }
                 if (outcome.isError) {
                     val err = outcome.resultJson.optString("error")
                     AgentStateStore.appendLog(LogEntry.Role.ERROR, "${str().roleAlert} (${request.name}): $err")
@@ -960,11 +1311,102 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
                 }
             }
             "idle" -> {
-                flushCurrentMissionIfNeeded(str().missionDoneOutcome, success = true)
-                AgentStateStore.update {
-                    it.copy(phase = AgentPhase.LISTENING, currentActionBanner = str().listeningBanner)
+                if (toolJobs.isNotEmpty()) return
+                when (val next = if (halted.get()) TaskDriver.Next.Stop else taskDriver.onIdle(lastModelReply)) {
+                    is TaskDriver.Next.GoOn -> sendBackToWork(next.message)
+                    TaskDriver.Next.CheckScreen -> checkScreenThenStop()
+                    TaskDriver.Next.Stop -> endTurn()
                 }
-                syncHud()
+            }
+        }
+    }
+
+    private fun endTurn() {
+        flushCurrentMissionIfNeeded(str().missionDoneOutcome, success = true)
+        AgentStateStore.update {
+            it.copy(phase = AgentPhase.LISTENING, currentActionBanner = str().listeningBanner)
+        }
+        syncHud()
+        if (runningAutomation != null || guestAutomation != null) finishAutomationWhenQuiet()
+    }
+
+    private fun canJudge(): Boolean = sessionModel().provider == AiProvider.GEMINI && prefs.apiKeyFor(AiProvider.GEMINI).isNotBlank()
+
+    /** Asks the independent judge once. Returns what is missing, or null when the task is over. */
+    private suspend fun secondOpinion(claim: String, screen: ByteArray): String? {
+        val verdict = resultJudge.judge(taskDriver.forJudge, claim, screen, taskDriver.lastSteps)
+        Log.i(TAG, "Second opinion: ${if (verdict == null) "none" else "done=${verdict.done}"}")
+        if (verdict == null || verdict.done || verdict.missing.isBlank()) return null
+        val instruction = taskDriver.overrule(verdict.missing)
+        if (instruction == null) reportedResult = false to verdict.missing
+        return instruction
+    }
+
+    /**
+     * The check runs while the result is already being said, so that nobody waits for it. If something is missing and the user has
+     * not asked for anything else meanwhile, the task is opened again.
+     */
+    private fun checkAfterwards(claim: String, screen: ByteArray) {
+        val ending = taskDriver.endedAt
+        nudgeJob?.cancel()
+        serviceScope.launch {
+            val verdict = resultJudge.judge(taskDriver.forJudge, claim, screen, taskDriver.lastSteps)
+            Log.i(TAG, "Check afterwards: ${if (verdict == null) "none" else "done=${verdict.done}"}")
+            if (verdict == null || verdict.done || verdict.missing.isBlank()) return@launch
+            // A new request replaces the old task; noise that is no request must not.
+            if (halted.get() || taskDriver.endedAt != ending) return@launch
+            val instruction = taskDriver.overrule(verdict.missing)
+            Log.i(TAG, "Task opened again: ${instruction != null}")
+            instruction?.let { sendBackToWork(it) }
+        }
+    }
+
+    /** The model ended its turn with a statement instead of a report. The screen decides whether that was the end. */
+    private fun checkScreenThenStop() {
+        nudgeJob?.cancel()
+        nudgeJob = serviceScope.launch {
+            val claim = lastModelReply
+            val screen = if (canJudge()) toolExecutor.captureCurrentFrameForStream().first else null
+            if (halted.get() || toolJobs.isNotEmpty()) return@launch
+            if (!taskDriver.unfinished) return@launch endTurn()
+            val missing = if (screen != null) secondOpinion(claim, screen) else null
+            if (missing != null) return@launch sendBackToWork(missing)
+            taskDriver.finish()
+            endTurn()
+        }
+    }
+
+    /** The model stopped before the task was proved finished. Waits a moment in case it resumes by itself. */
+    private fun sendBackToWork(message: String) {
+        nudgeJob?.cancel()
+        nudgeJob = serviceScope.launch {
+            val stepsBefore = AgentStateStore.state.value.stepCount
+            delay(NUDGE_DELAY_MS)
+            val now = AgentStateStore.state.value
+            val resumed = now.stepCount != stepsBefore || toolJobs.isNotEmpty()
+            val userTalks = now.isRunning && AgentStateStore.audioLevels.value.input > 0.35f
+            if (resumed || userTalks || !taskDriver.unfinished && taskDriver.wasRealTask || halted.get() || now.handedOver || now.needsUser || liveClient?.isConnected() != true) return@launch
+            Log.i(TAG, "Model stopped early after ${now.stepCount} steps: sent back to work")
+            lastModelReply = ""
+            AgentStateStore.update { it.copy(phase = AgentPhase.THINKING, currentActionBanner = str().thinkingBanner) }
+            syncHud()
+            if (liveClient?.sendTextTurn(message) != true) endTurn()
+        }
+    }
+
+    /** A model can go idle between two steps, so wait and check that nothing resumed before closing the session. */
+    private fun finishAutomationWhenQuiet() {
+        val stepsAtIdle = AgentStateStore.state.value.stepCount
+        serviceScope.launch {
+            delay(AUTOMATION_QUIET_MS)
+            val now = AgentStateStore.state.value
+            if (now.stepCount == stepsAtIdle && now.phase == AgentPhase.LISTENING && toolJobs.isEmpty()) {
+                guestAutomation?.let {
+                    guestAutomation = null
+                    val done = AutomationStrings.forCode(prefs.uiLanguage).finished
+                    AutomationRunner.notify(this@SkyPilotForegroundService, it, lastModelReply.ifBlank { done })
+                }
+                finishAutomation(lastModelReply, success = true)
             }
         }
     }
@@ -991,6 +1433,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
     private fun handleConnectionDrop(reasonOrError: String, isError: Boolean) {
         if (userRequestedStop.get() || isStopping.get()) return
         val safeReason = SecretRedactor.redactErrorMessage(reasonOrError, prefs.allConfiguredSecrets())
+        if (switchToSpareModel(safeReason)) return
         val s = str()
         val isFatalAuth = isError && (
             safeReason.contains("API key", ignoreCase = true) ||
@@ -999,7 +1442,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
                 safeReason.contains("quota", ignoreCase = true)
             )
 
-        if (!isFatalAuth && prefs.hasCredentialsFor(prefs.model)) {
+        if (!isFatalAuth && prefs.hasCredentialsFor(sessionModel())) {
             if (!isNetworkAvailable()) {
                 enterOfflineWait(safeReason)
                 return
@@ -1083,12 +1526,16 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         }
 
         current?.disconnect(cleanComplete = false)
-        if (!userRequestedStop.get() && !isStopping.get() && prefs.hasCredentialsFor(prefs.model)) {
-            connectLiveClient(prefs.activeApiKeyFor(prefs.model))
+        if (!userRequestedStop.get() && !isStopping.get() && prefs.hasCredentialsFor(sessionModel())) {
+            connectLiveClient(prefs.activeApiKeyFor(sessionModel()))
         }
     }
 
     private fun failSession(message: String) {
+        if (runningAutomation != null) {
+            finishAutomation(message, success = false)
+            return
+        }
         val eng: LiveAudioEngine?
         val client: LiveSessionClient?
         synchronized(sessionTransitionLock) {
@@ -1144,38 +1591,53 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             "make_call" -> req.arguments.optString("target")
             else -> ""
         }
-        return AppStrings.toolActionLabel(req.name, argPreview, prefs.uiLanguage)
+        // "Tapping “Search”" instead of "Tapping element #21"
+        val name = if (req.name == "tap_element" && req.arguments.optString("expected_label").isNotBlank()) "tap_text" else req.name
+        return AppStrings.toolActionLabel(name, argPreview.replace('_', ' '), prefs.uiLanguage)
     }
 
     private fun syncHud() {
         val s = AgentStateStore.state.value
+        val copy = DeckCopy.forCode(prefs.uiLanguage)
+        val active = s.planSteps.indexOfFirst { it.status == PlanStep.Status.ACTIVE }
         hud?.update(
             phase = s.phase,
             banner = s.currentActionBanner,
             isMuted = s.isMuted,
             isVisionOn = s.isVisionStreaming,
             liveCaption = s.liveCaption,
-            planSteps = s.planSteps
+            planSteps = s.planSteps,
+            stepLine = when {
+                s.phase == AgentPhase.LISTENING -> ""
+                active >= 0 -> copy.stepOf(active + 1, s.planSteps.size)
+                s.stepCount > 0 -> copy.step(s.stepCount)
+                else -> ""
+            },
+            needsUser = s.needsUser,
+            handedOver = s.handedOver
         )
     }
 
-    private fun promoteForeground(statusText: String) {
+    private fun promoteForeground(statusText: String, useMicrophone: Boolean = true) {
         val notif = buildNotification(statusText)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val hasMic = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            val fgTypes = if (hasMic) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            }
-            startForeground(NOTIF_ID, notif, fgTypes)
-        } else {
-            startForeground(NOTIF_ID, notif)
-        }
         isForegroundActive = true
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIF_ID, notif)
+            return
+        }
+        val hasMic = useMicrophone && ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val special = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        try {
+            startForeground(NOTIF_ID, notif, if (hasMic) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or special else special)
+        } catch (e: SecurityException) {
+            // Android 14 refuses the microphone type when the app is not visible (a tile tap, for example).
+            Log.w(TAG, "Microphone foreground type refused: ${e.message}")
+            startForeground(NOTIF_ID, notif, special)
+            AgentStateStore.appendLog(LogEntry.Role.ERROR, str().errMicInit)
+        }
     }
 
     private fun demoteForeground() {
@@ -1263,6 +1725,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_SCREEN_ON)
             }
             ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         } catch (t: Throwable) {
@@ -1334,11 +1797,25 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
     )
 
     companion object {
+        fun isDailyLimit(message: String): Boolean =
+            Regex("rate.?limit|quota|resource.?exhausted", RegexOption.IGNORE_CASE).containsMatchIn(message) &&
+                Regex("per day|daily|retry in \\d+h", RegexOption.IGNORE_CASE).containsMatchIn(message)
+
+        /** "Please retry in 10h21m20s" in milliseconds; an hour when the message does not say. */
+        fun waitFromMessage(message: String): Long {
+            val m = Regex("retry in (?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+)(?:\\.\\d+)?s)?", RegexOption.IGNORE_CASE).find(message)
+            val (h, min, sec) = (1..3).map { m?.groupValues?.get(it)?.toLongOrNull() ?: 0L }
+            return ((h * 3600 + min * 60 + sec) * 1000L).takeIf { it > 0 } ?: 3_600_000L
+        }
+
         private const val TAG = "SkyPilotService"
         private const val NOTIF_ID = 4091
         private const val WAKE_LOCK_TAG = "SkyPilot:LiveSession"
         private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60_000L
         private const val NETWORK_RESTORE_TIMEOUT_MS = 45_000L
+        private const val AUTOMATION_TIMEOUT_MS = 10 * 60_000L
+        private const val AUTOMATION_QUIET_MS = 8_000L
+        private const val NUDGE_DELAY_MS = 1_200L
         private const val TRANSCRIPT_COALESCE_WINDOW_MS = 3_500L
 
         /**
@@ -1379,8 +1856,13 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         const val ACTION_STOP = "com.skypilot.agent.ACTION_STOP"
         const val ACTION_TOGGLE_MUTE = "com.skypilot.agent.ACTION_TOGGLE_MUTE"
         const val ACTION_TOGGLE_VISION = "com.skypilot.agent.ACTION_TOGGLE_VISION"
+        const val ACTION_TAKE_OVER = "com.skypilot.agent.ACTION_TAKE_OVER"
+        const val ACTION_CARRY_ON = "com.skypilot.agent.ACTION_CARRY_ON"
         const val ACTION_SEND_TEXT = "com.skypilot.agent.ACTION_SEND_TEXT"
         const val ACTION_ANALYZE_SHARED_DOC = "com.skypilot.agent.ACTION_ANALYZE_SHARED_DOC"
+        const val ACTION_RUN_AUTOMATION = "com.skypilot.agent.ACTION_RUN_AUTOMATION"
+        const val EXTRA_AUTOMATION_ID = "extra_automation_id"
+        const val EXTRA_AUTOMATION_ATTEMPT = "extra_automation_attempt"
         const val EXTRA_TEXT = "extra_text"
         const val EXTRA_DISPLAY_TEXT = "extra_display_text"
 
@@ -1390,6 +1872,15 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
 
         fun start(context: Context) {
             val intent = Intent(context, SkyPilotForegroundService::class.java).setAction(ACTION_START)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        /** Throws IllegalStateException when Android refuses a background start. */
+        fun runAutomation(context: Context, automationId: String, attempt: Int = 0) {
+            val intent = Intent(context, SkyPilotForegroundService::class.java)
+                .setAction(ACTION_RUN_AUTOMATION)
+                .putExtra(EXTRA_AUTOMATION_ID, automationId)
+                .putExtra(EXTRA_AUTOMATION_ATTEMPT, attempt)
             ContextCompat.startForegroundService(context, intent)
         }
 
@@ -1416,6 +1907,14 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         fun toggleMute(context: Context) {
             val intent = Intent(context, SkyPilotForegroundService::class.java).setAction(ACTION_TOGGLE_MUTE)
             context.startService(intent)
+        }
+
+        fun takeOver(context: Context) {
+            context.startService(Intent(context, SkyPilotForegroundService::class.java).setAction(ACTION_TAKE_OVER))
+        }
+
+        fun carryOn(context: Context) {
+            context.startService(Intent(context, SkyPilotForegroundService::class.java).setAction(ACTION_CARRY_ON))
         }
 
         fun toggleVision(context: Context) {

@@ -230,7 +230,9 @@ class AgentAccuracyTest {
         val prompt = ToolDefinitions.buildSystemInstruction("", fullAuthority = false, trustLevel = TrustLevel.AUTONOMOUS)
         assertTrue(prompt.contains("tap_text"))
         assertTrue(prompt.contains("expected_label"))
-        assertTrue(prompt.contains("COMPLETE THE ENTIRE TASK AUTONOMOUSLY"))
+        assertTrue(prompt.contains("FINISH THE WHOLE TASK"))
+        assertTrue(prompt.contains("PROVE IT, THEN STOP"))
+        assertTrue(prompt.contains("WRITE EXACTLY WHAT WAS ASKED"))
         assertTrue(prompt.contains("MOROCCAN DARIJA"))
 
         // SafetyGuard protects tap_text inside SkyPilot and banking apps

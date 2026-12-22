@@ -22,6 +22,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -41,7 +42,11 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.skypilot.agent.R
 import com.skypilot.agent.accessibility.SkyPilotAccessibilityService
+import com.skypilot.agent.config.ScreenPrivacy
 import com.skypilot.agent.i18n.AppStrings
+import com.skypilot.agent.ui.PointerMood
+import com.skypilot.agent.i18n.verbs
+import com.skypilot.agent.i18n.DeckCopy
 import com.skypilot.agent.i18n.FlightDeckStrings
 import com.skypilot.agent.live.AgentPhase
 import com.skypilot.agent.live.PlanStep
@@ -59,12 +64,12 @@ import kotlin.math.abs
  * - Uses TYPE_ACCESSIBILITY_OVERLAY when AccessibilityService is bound (zero Samsung overlay badge,
  *   exempt from Android 12+ untrusted touch blocking, excluded from API 34 takeScreenshotOfWindow).
  * - Houses 4 coordinated visual surfaces:
- *   1. Compact 48dp Dynamic Pill with phase halo dot, live status, permanent Anti-collision kill switch,
+ *   1. The bar: the character on its state colour, what SkyPilot does, the step, and a permanent stop button,
  *      velocity-first magnetic edge snapping (PathInterpolator 0.32,0.72,0,1 / 280ms), and expandable drawer
  *      holding Mic/Vision controls, plan steps, caption, and Open App.
- *   2. Perimeter-only Edge Glow Aura (zero-alloc cached SweepGradient + Matrix rotation).
- *   3. Pre-Tap Aiming Reticle & Swipe Trail.
- *   4. Centered Confirmation Card over 40% scrim (instant tap for standard actions; 1.0s linear
+ *   2. A solid line around the screen while SkyPilot is in control.
+ *   3. The travelling pointer that shows every tap and swipe.
+ *   4. Confirmation sheet from the bottom edge, over a 40% scrim (instant tap for standard actions; 1.0s linear
  *      hold-to-confirm with 200ms snap-back for destructive actions unless TalkBack touch exploration
  *      is active; app-verified voice confirmation always supported).
  */
@@ -75,12 +80,26 @@ class FloatingHudController(
     private val onOpenApp: () -> Unit,
     private val onToggleMute: () -> Unit,
     private val onToggleVision: () -> Unit,
-    private val onEmergencyStop: () -> Unit
+    private val onEmergencyStop: () -> Unit,
+    private val onTakeOver: () -> Unit = {},
+    private val onCarryOn: () -> Unit = {}
 ) {
+
+    /** The bar is always dark: it must stand out on any app, light or dark. */
+    private val barPalette: SkyPilotPalette.Scheme = SkyPilotPalette.Dark
 
     private fun palette(): SkyPilotPalette.Scheme = SkyPilotPalette.forDark(isDarkThemeProvider())
 
-    enum class ConfirmationOutcome { APPROVED_TOUCH, APPROVED_VOICE, CANCELLED, TIMED_OUT }
+    private fun TextView.readex(weight: Int) {
+        typeface = try {
+            context.resources.getFont(R.font.readex_pro)
+        } catch (_: android.content.res.Resources.NotFoundException) {
+            return
+        }
+        fontVariationSettings = "'wght' $weight"
+    }
+
+    enum class ConfirmationOutcome { APPROVED_TOUCH, APPROVED_VOICE, CANCELLED, TIMED_OUT, NOT_SHOWN }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val drawerInterpolator = PathInterpolator(0.32f, 0.72f, 0f, 1f)
@@ -90,9 +109,11 @@ class FloatingHudController(
     private var rootView: LinearLayout? = null
     private var pillParams: WindowManager.LayoutParams? = null
     private var pillDrawable: GradientDrawable? = null
-    private var dotHaloView: View? = null
-    private var dotView: View? = null
     private var statusText: TextView? = null
+    private var stepText: TextView? = null
+    private var pointerView: PointerView? = null
+    private var pointerField: View? = null
+    private var takeOverChip: TextView? = null
     private var stopDiscView: View? = null
     private var stopIconView: ImageView? = null
     private var stopContainer: View? = null
@@ -115,10 +136,9 @@ class FloatingHudController(
     private var edgeGlowDetachedUnexpectedly = false
     private var lastPillYFraction: Float = -1f
     private var snapAnimator: ValueAnimator? = null
-    private var dotPulseAnimator: ValueAnimator? = null
 
     private var edgeGlowView: EdgeGlowOverlayView? = null
-    private var aimReticleView: AimReticleOverlayView? = null
+    private var aimReticleView: TravellingPointerView? = null
     private var confirmOverlayView: View? = null
     private var confirmTimer: CountDownTimer? = null
     private var confirmHoldRunnable: Runnable? = null
@@ -129,7 +149,10 @@ class FloatingHudController(
         val isMuted: Boolean,
         val isVisionOn: Boolean,
         val liveCaption: String,
-        val planSteps: List<PlanStep>
+        val planSteps: List<PlanStep>,
+        val stepLine: String = "",
+        val needsUser: Boolean = false,
+        val handedOver: Boolean = false
     )
 
     @Volatile
@@ -167,21 +190,32 @@ class FloatingHudController(
         return null
     }
 
+    /**
+     * Never reuse a cached manager: when Android restarts the accessibility service, the old one keeps a dead window
+     * token and every overlay, including the confirmation card, silently fails to appear.
+     */
+    private fun windowManagerOf(ctx: Context): WindowManager =
+        (ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager).also { activeWm = it }
+
+    /** Windows of a replaced accessibility service are gone from the screen while their views still say "attached". */
+    private fun isHostedByLiveService(view: View): Boolean =
+        view.context === (resolveOverlayHost()?.first ?: view.context)
+
     private fun isPillAlive(): Boolean {
         val rv = rootView ?: return false
+        if (!isHostedByLiveService(rv)) return false
         return !pillDetachedUnexpectedly && (!pillHasAttached || rv.isAttachedToWindow)
     }
 
     private fun isEdgeGlowAlive(): Boolean {
         val gv = edgeGlowView ?: return false
+        if (!isHostedByLiveService(gv)) return false
         return !edgeGlowDetachedUnexpectedly && (!edgeGlowHasAttached || gv.isAttachedToWindow)
     }
 
     private fun cleanupDeadOverlaysLocked() {
         snapAnimator?.cancel()
         snapAnimator = null
-        dotPulseAnimator?.cancel()
-        dotPulseAnimator = null
         dismissConfirmationCardLocked()
         edgeGlowView?.let { v ->
             v.stopAnimation()
@@ -211,9 +245,13 @@ class FloatingHudController(
         rootView = null
         pillParams = null
         pillDrawable = null
-        dotHaloView = null
-        dotView = null
         statusText = null
+        stepText = null
+        barLabels = null
+        barOpen = false
+        pointerView = null
+        pointerField = null
+        takeOverChip = null
         stopDiscView = null
         stopIconView = null
         stopContainer = null
@@ -230,7 +268,60 @@ class FloatingHudController(
         drawerOpenChip = null
     }
 
-    fun configureVisuals(edgeGlow: Boolean, aimReticle: Boolean) {
+    private var travelMs = 210L
+    private var smallBar = true
+
+    /** Small bar only: touched by the user, so the text and the stop button are shown for a few seconds. */
+    private var barOpen = false
+    private var barLabels: View? = null
+    private val closeBar = Runnable {
+        barOpen = false
+        layoutBarLocked()
+    }
+
+    /** Shows only the round character, or the whole bar when it was touched or when the user has something to decide. */
+    private fun layoutBarLocked() {
+        val s = latestSnapshot
+        val open = !smallBar || barOpen || isExpanded || s?.handedOver == true
+        val visibility = if (open) View.VISIBLE else View.GONE
+        if (barLabels?.visibility == visibility) return
+        barLabels?.visibility = visibility
+        stopContainer?.visibility = visibility
+        rootView?.post { clampPillToSafeBoundsLocked(snapToEdge = true) }
+    }
+
+    private var aside = 0
+    private val comeBack = Runnable { applyAsideLocked(false) }
+
+    /** While SkyPilot touches the screen its bar must not catch the touch: it lets it through and steps back visually. */
+    private fun setAside(on: Boolean) {
+        mainHandler.post {
+            aside = (aside + if (on) 1 else -1).coerceAtLeast(0)
+            mainHandler.removeCallbacks(comeBack)
+            if (aside > 0) applyAsideLocked(true) else mainHandler.postDelayed(comeBack, 160L)
+        }
+    }
+
+    private fun applyAsideLocked(on: Boolean) {
+        val root = rootView ?: return
+        val params = pillParams ?: return
+        if (!root.isAttachedToWindow) return
+        val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        val flags = if (on) params.flags or flag else params.flags and flag.inv()
+        root.alpha = if (on) 0.35f else 1f
+        if (flags == params.flags) return
+        params.flags = flags
+        try {
+            activeWm?.updateViewLayout(root, params)
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "Bar is gone: ${e.message}")
+        }
+    }
+
+    fun configureVisuals(edgeGlow: Boolean, aimReticle: Boolean, pointerTravelMs: Long = 210L, small: Boolean = true) {
+        travelMs = pointerTravelMs
+        smallBar = small
+        SkyPilotAccessibilityService.overlayYield = ::setAside
         edgeGlowAllowed = edgeGlow
         aimReticleAllowed = aimReticle
         mainHandler.post {
@@ -256,7 +347,7 @@ class FloatingHudController(
                 cleanupDeadOverlaysLocked()
             }
             val (ctx, winType) = resolveOverlayHost() ?: return@post
-            activeWm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            windowManagerOf(ctx)
             buildAndAttachPillLocked(ctx, winType)
             if (edgeGlowAllowed) {
                 attachEdgeGlowLocked()
@@ -289,14 +380,13 @@ class FloatingHudController(
     }
 
     private fun applyThemeToPillLocked() {
-        val pal = palette()
-        pillDrawable?.setColor(pal.surface1.withAlpha(245))
+        val pal = barPalette
+        pillDrawable?.setColor(pal.canvas.argb())
         statusText?.setTextColor(pal.text.argb())
-        (stopDiscView?.background as? GradientDrawable)?.setColor(pal.antiCollision.argb())
-        stopIconView?.setColorFilter(pal.onAntiCollision.argb())
+        stepText?.setTextColor(pal.text2.argb())
         drawerDividerView?.setBackgroundColor(pal.hairline.argb())
         drawerCaptionText?.setTextColor(pal.text2.argb())
-        drawerOpenChip?.setTextColor(pal.primary.argb())
+        drawerOpenChip?.setTextColor(pal.text.argb())
     }
 
     @SuppressLint("ClickableViewAccessibility", "RtlHardcoded")
@@ -306,12 +396,13 @@ class FloatingHudController(
         fun dp(v: Int) = (v * density).toInt()
         val str = AppStrings.forCode(uiLanguageProvider())
         val fd = FlightDeckStrings.forCode(str.langCode)
-        val pal = palette()
+        val pal = barPalette
+        val copy = DeckCopy.forCode(str.langCode)
 
         val pillBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(24).toFloat()
-            setColor(pal.surface1.withAlpha(245))
+            cornerRadius = dp(32).toFloat()
+            setColor(pal.canvas.argb())
         }
         pillDrawable = pillBg
 
@@ -331,66 +422,65 @@ class FloatingHudController(
             elevation = dp(12).toFloat()
         }
 
-        // Compact 48dp top pill bar: [10dp phase dot + halo] [14sp status] [permanent 36dp Anti-collision kill switch in 48dp hit box]
+        // [character on its field colour] [what it does / step] [stop, or carry on after a take-over]
         val topRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(48)
-            setPadding(dp(12), 0, dp(4), 0)
+            minimumHeight = dp(if (smallBar) 52 else 64)
+            setPadding(dp(if (smallBar) 5 else 8), 0, dp(if (smallBar) 5 else 6), 0)
         }
-
-        val dotHalo = View(ctx).apply {
+        val field = FrameLayout(ctx).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(pal.primary.withAlpha(56))
+                setColor(pal.go.argb())
             }
-            layoutParams = FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
+            clipToOutline = true
+            layoutParams = LinearLayout.LayoutParams(dp(if (smallBar) 42 else 48), dp(if (smallBar) 42 else 48))
         }
-        val dot = View(ctx).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(pal.primary.argb())
-            }
-            layoutParams = FrameLayout.LayoutParams(dp(10), dp(10), Gravity.CENTER)
+        val figure = PointerView(ctx, fill = Color.WHITE, line = pal.onGo.argb(), tail = pal.hold.argb()).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER)
         }
-        val dotBox = FrameLayout(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
-                marginEnd = dp(8)
-            }
-            addView(dotHalo)
-            addView(dot)
-        }
+        field.addView(figure)
 
         val label = TextView(ctx).apply {
             text = fd.appName
             setTextColor(pal.text.argb())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            readex(500)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            minWidth = dp(76)
-            maxWidth = dp(172)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginEnd = dp(4)
-            }
         }
+        val stepTv = TextView(ctx).apply {
+            setTextColor(pal.text2.argb())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            readex(400)
+            maxLines = 1
+            visibility = View.GONE
+        }
+        val labels = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            minimumWidth = dp(84)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(12); marginEnd = dp(8) }
+            addView(label)
+            addView(stepTv)
+        }
+        label.maxWidth = dp(170)
+        stepTv.maxWidth = dp(170)
 
         val stopDisc = FrameLayout(ctx).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(pal.antiCollision.argb())
+                setColor(pal.hold.argb())
             }
-            layoutParams = FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER)
         }
         val stopIcon = ImageView(ctx).apply {
             setImageResource(R.drawable.ic_hud_stop)
-            setColorFilter(pal.onAntiCollision.argb())
+            setColorFilter(pal.onHold.argb())
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            val pad = dp(9)
+            val pad = dp(11)
             setPadding(pad, pad, pad, pad)
-            layoutParams = FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER)
         }
         stopDisc.addView(stopIcon)
 
@@ -398,16 +488,21 @@ class FloatingHudController(
             contentDescription = fd.killSwitchDesc
             isClickable = true
             isFocusable = true
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
             addView(stopDisc)
             setOnClickListener {
-                it.performHapticFeedback(HapticFeedbackConstants.REJECT)
-                onEmergencyStop()
+                if (latestSnapshot?.handedOver == true) {
+                    it.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                    onCarryOn()
+                } else {
+                    it.performHapticFeedback(HapticFeedbackConstants.REJECT)
+                    onEmergencyStop()
+                }
             }
         }
 
-        topRow.addView(dotBox)
-        topRow.addView(label)
+        topRow.addView(field)
+        topRow.addView(labels)
         topRow.addView(stopBox)
 
         // Expandable live drawer (Mic & Vision tonal controls + plan steps + caption + open app)
@@ -439,6 +534,7 @@ class FloatingHudController(
             val tv = TextView(ctx).apply {
                 text = textLabel
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                readex(500)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
@@ -501,15 +597,16 @@ class FloatingHudController(
         val capTv = TextView(ctx).apply {
             setTextColor(pal.text2.argb())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            maxLines = 2
+            readex(400)
+            maxLines = 3
             ellipsize = TextUtils.TruncateAt.END
             text = str.hudTapToOpen
         }
         val openChip = TextView(ctx).apply {
             text = str.hudOpenAppBtn
-            setTextColor(pal.primary.argb())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            paint.isFakeBoldText = true
+            setTextColor(pal.text.argb())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            readex(600)
             minHeight = dp(48)
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(6), 0, dp(2))
@@ -520,7 +617,28 @@ class FloatingHudController(
                 onOpenApp()
             }
         }
+        val takeOver = TextView(ctx).apply {
+            text = copy.takeOver
+            setTextColor(pal.onGo.argb())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            readex(600)
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(24).toFloat()
+                setColor(pal.go.argb())
+            }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply { bottomMargin = dp(8) }
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                isExpanded = false
+                setDrawerExpandedLocked(drawer, false)
+                onTakeOver()
+            }
+        }
         drawer.addView(divider)
+        drawer.addView(takeOver)
         drawer.addView(controlsRow)
         drawer.addView(planContainer)
         drawer.addView(capTv)
@@ -634,8 +752,15 @@ class FloatingHudController(
                         }
                     } else if (event.action == MotionEvent.ACTION_UP) {
                         root.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                        isExpanded = !isExpanded
-                        setDrawerExpandedLocked(drawer, isExpanded)
+                        mainHandler.removeCallbacks(closeBar)
+                        if (smallBar && !barOpen) {
+                            barOpen = true
+                        } else {
+                            isExpanded = !isExpanded
+                            setDrawerExpandedLocked(drawer, isExpanded)
+                        }
+                        layoutBarLocked()
+                        if (!isExpanded) mainHandler.postDelayed(closeBar, 4_000L)
                     }
                     true
                 }
@@ -652,8 +777,6 @@ class FloatingHudController(
             }
 
             override fun onViewDetachedFromWindow(v: View) {
-                dotPulseAnimator?.cancel()
-                dotPulseAnimator = null
                 snapAnimator?.cancel()
                 snapAnimator = null
                 velocityTracker?.recycle()
@@ -671,9 +794,12 @@ class FloatingHudController(
             lastDisplayH = bounds.height()
             rootView = root
             pillParams = params
-            dotHaloView = dotHalo
-            dotView = dot
             statusText = label
+            barLabels = labels
+            stepText = stepTv
+            pointerView = figure
+            pointerField = field
+            takeOverChip = takeOver
             stopDiscView = stopDisc
             stopIconView = stopIcon
             stopContainer = stopBox
@@ -689,7 +815,8 @@ class FloatingHudController(
             drawerPlanContainer = planContainer
             drawerOpenChip = openChip
             isShowing = true
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            Log.w(TAG, "Floating pill could not be shown", t)
             isShowing = false
         }
     }
@@ -768,7 +895,7 @@ class FloatingHudController(
 
     private fun attachEdgeGlowLocked() {
         val (ctx, winType) = resolveOverlayHost() ?: return
-        val wm = activeWm ?: return
+        val wm = windowManagerOf(ctx)
         if (edgeGlowView != null && isEdgeGlowAlive()) return
         edgeGlowView?.let { v ->
             v.stopAnimation()
@@ -778,7 +905,7 @@ class FloatingHudController(
         edgeGlowHasAttached = false
         edgeGlowDetachedUnexpectedly = false
 
-        val glow = EdgeGlowOverlayView(ctx, palette().primary.argb())
+        val glow = EdgeGlowOverlayView(ctx, barPalette.go.argb())
         glow.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
                 edgeGlowHasAttached = true
@@ -809,7 +936,9 @@ class FloatingHudController(
         try {
             wm.addView(glow, params)
             edgeGlowView = glow
-        } catch (_: Throwable) {}
+        } catch (t: Throwable) {
+            Log.w(TAG, "Edge glow could not be shown", t)
+        }
     }
 
     private fun removeEdgeGlowLocked() {
@@ -828,23 +957,26 @@ class FloatingHudController(
         isMuted: Boolean,
         isVisionOn: Boolean,
         liveCaption: String = "",
-        planSteps: List<PlanStep> = emptyList()
+        planSteps: List<PlanStep> = emptyList(),
+        stepLine: String = "",
+        needsUser: Boolean = false,
+        handedOver: Boolean = false
     ) {
-        val snapshot = HudSnapshot(phase, banner, isMuted, isVisionOn, liveCaption, planSteps)
+        val snapshot = HudSnapshot(phase, banner, isMuted, isVisionOn, liveCaption, planSteps, stepLine, needsUser, handedOver)
         latestSnapshot = snapshot
         if (!isShowing && !showRequested) return
         mainHandler.post {
-            if (!isShowing) return@post
+            if (!isShowing && !showRequested) return@post
             applySnapshotLocked(snapshot)
         }
     }
 
     private fun applySnapshotLocked(snapshot: HudSnapshot) {
         if (!isPillAlive()) {
-            cleanupDeadOverlaysLocked()
+            if (rootView != null) cleanupDeadOverlaysLocked()
             if (!showRequested) return
             val (ctx, winType) = resolveOverlayHost() ?: return
-            activeWm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            windowManagerOf(ctx)
             buildAndAttachPillLocked(ctx, winType)
             if (edgeGlowAllowed) {
                 attachEdgeGlowLocked()
@@ -864,21 +996,42 @@ class FloatingHudController(
         }
 
         val ctx = rootView?.context ?: serviceContext
-        val pal = palette()
+        val pal = barPalette
         applyThemeToPillLocked()
-
-        val accent = phaseColor(snapshot.phase, pal)
-        (dotView?.background as? GradientDrawable)?.setColor(accent)
-        (dotHaloView?.background as? GradientDrawable)?.setColor(
-            Color.argb(64, Color.red(accent), Color.green(accent), Color.blue(accent))
-        )
-        updateDotPulseLocked(ctx, active = snapshot.phase != AgentPhase.IDLE)
 
         val str = AppStrings.forCode(uiLanguageProvider())
         val fd = FlightDeckStrings.forCode(str.langCode)
+        val copy = DeckCopy.forCode(str.langCode)
+        val fieldColor = when {
+            snapshot.handedOver -> pal.surface3.argb()
+            snapshot.needsUser -> pal.hold.argb()
+            else -> pal.go.argb()
+        }
+        (pointerField?.background as? GradientDrawable)?.setColor(fieldColor)
+        pointerView?.apply {
+            fill = if (snapshot.handedOver) pal.go.argb() else Color.WHITE
+            tail = if (snapshot.needsUser) pal.go.argb() else pal.hold.argb()
+            mood = when {
+                snapshot.handedOver -> PointerMood.RESTING
+                snapshot.needsUser -> PointerMood.WAITING
+                else -> PointerMood.of(snapshot.phase)
+            }
+        }
         rootView?.layoutDirection = if (str.isRtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-        statusText?.text = snapshot.banner.ifBlank { AppStrings.phaseLabel(snapshot.phase, str.langCode) }.take(28)
-        stopContainer?.contentDescription = fd.killSwitchDesc
+        statusText?.text = when {
+            snapshot.handedOver -> copy.yourTurn
+            snapshot.phase == AgentPhase.LISTENING -> copy.listening
+            else -> snapshot.banner.ifBlank { AppStrings.phaseLabel(snapshot.phase, str.langCode) }.trimEnd('.', '…')
+        }
+        stepText?.text = snapshot.stepLine
+        stepText?.visibility = if (snapshot.stepLine.isBlank() || snapshot.handedOver) View.GONE else View.VISIBLE
+        stopIconView?.setImageResource(if (snapshot.handedOver) R.drawable.ic_hud_play else R.drawable.ic_hud_stop)
+        stopIconView?.setColorFilter(if (snapshot.handedOver) pal.onGo.argb() else pal.onHold.argb())
+        (stopDiscView?.background as? GradientDrawable)?.setColor(if (snapshot.handedOver) pal.go.argb() else pal.hold.argb())
+        stopContainer?.contentDescription = if (snapshot.handedOver) copy.carryOn else fd.killSwitchDesc
+        takeOverChip?.text = copy.takeOver
+        layoutBarLocked()
+        takeOverChip?.visibility = if (snapshot.phase == AgentPhase.ACTING || snapshot.phase == AgentPhase.THINKING) View.VISIBLE else View.GONE
 
         // Drawer Mic toggle
         muteBtn?.setImageResource(if (snapshot.isMuted) R.drawable.ic_hud_mic_off else R.drawable.ic_hud_mic)
@@ -908,28 +1061,8 @@ class FloatingHudController(
         drawerOpenChip?.text = str.hudOpenAppBtn
         renderPlanStepsLocked(ctx, snapshot.planSteps, pal)
 
-        edgeGlowView?.setPhaseColor(accent, active = snapshot.phase != AgentPhase.IDLE)
-    }
-
-    private fun updateDotPulseLocked(ctx: Context, active: Boolean) {
-        val halo = dotHaloView ?: return
-        if (!active || isReducedMotion(ctx)) {
-            dotPulseAnimator?.cancel()
-            dotPulseAnimator = null
-            halo.alpha = 0.85f
-            return
-        }
-        if (dotPulseAnimator?.isRunning == true) return
-        dotPulseAnimator?.cancel()
-        dotPulseAnimator = ValueAnimator.ofFloat(0.25f, 1.0f).apply {
-            duration = 1100L
-            repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
-            addUpdateListener { anim ->
-                dotHaloView?.alpha = anim.animatedValue as Float
-            }
-            start()
-        }
+        aimReticleView?.working = !snapshot.handedOver && (snapshot.phase == AgentPhase.ACTING || snapshot.phase == AgentPhase.THINKING)
+        edgeGlowView?.setPhaseColor(if (snapshot.needsUser) pal.hold.argb() else pal.go.argb(), active = snapshot.phase != AgentPhase.IDLE && !snapshot.handedOver)
     }
 
     private fun renderPlanStepsLocked(ctx: Context, planSteps: List<PlanStep>, pal: SkyPilotPalette.Scheme) {
@@ -978,11 +1111,18 @@ class FloatingHudController(
         if (!aimReticleAllowed) return
         mainHandler.post {
             val (ctx, winType) = resolveOverlayHost() ?: return@post
-            val wm = activeWm ?: (ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager).also { activeWm = it }
+            val wm = windowManagerOf(ctx)
             ensureAimLayerLocked(ctx, wm, winType)
-            val pal = palette()
-            aimReticleView?.setColors(pal.runway.argb(), pal.primary.argb())
-            aimReticleView?.triggerTapReticle(xPx, yPx, label)
+            aimReticleView?.tapAt(xPx, yPx, travelMs)
+        }
+    }
+
+    /** Guide mode: the pointer goes there and explains, without touching anything. */
+    fun showMe(xPx: Float, yPx: Float, caption: String) {
+        mainHandler.post {
+            val (ctx, winType) = resolveOverlayHost() ?: return@post
+            ensureAimLayerLocked(ctx, windowManagerOf(ctx), winType)
+            aimReticleView?.pointAt(xPx, yPx, caption)
         }
     }
 
@@ -990,24 +1130,22 @@ class FloatingHudController(
         if (!aimReticleAllowed) return
         mainHandler.post {
             val (ctx, winType) = resolveOverlayHost() ?: return@post
-            val wm = activeWm ?: (ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager).also { activeWm = it }
+            val wm = windowManagerOf(ctx)
             ensureAimLayerLocked(ctx, wm, winType)
-            val pal = palette()
-            aimReticleView?.setColors(pal.runway.argb(), pal.primary.argb())
-            aimReticleView?.triggerSwipeTrail(x1, y1, x2, y2)
+            aimReticleView?.swipe(x1, y1, x2, y2)
         }
     }
 
     private fun ensureAimLayerLocked(ctx: Context, wm: WindowManager, winType: Int) {
-        if (aimReticleView != null && aimReticleView?.isAttachedToWindow != false) return
+        val current = aimReticleView
+        if (current != null && current.isAttachedToWindow && isHostedByLiveService(current)) return
         aimReticleView?.let { v ->
             v.stopAnimation()
             try { wm.removeView(v) } catch (_: Throwable) {}
         }
         aimReticleView = null
 
-        val pal = palette()
-        val v = AimReticleOverlayView(ctx, pal.runway.argb(), pal.primary.argb())
+        val v = TravellingPointerView(ctx)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -1021,7 +1159,9 @@ class FloatingHudController(
         try {
             wm.addView(v, params)
             aimReticleView = v
-        } catch (_: Throwable) {}
+        } catch (t: Throwable) {
+            Log.w(TAG, "Travelling pointer could not be shown", t)
+        }
     }
 
     /**
@@ -1036,13 +1176,14 @@ class FloatingHudController(
         titleArabic: String,
         summaryArabic: String,
         destructive: Boolean = false,
-        timeoutMs: Long = 15_000L
+        timeoutMs: Long = 20_000L,
+        toolName: String = ""
     ): ConfirmationOutcome {
         val deferred = CompletableDeferred<ConfirmationOutcome>()
         pendingConfirmation = deferred
         pendingConfirmationDestructive = destructive
         mainHandler.post {
-            showConfirmationCardLocked(titleArabic, summaryArabic, destructive, timeoutMs, deferred)
+            showConfirmationCardLocked(titleArabic, summaryArabic, destructive, timeoutMs, deferred, toolName)
         }
         return try {
             withTimeoutOrNull(timeoutMs + 500L) {
@@ -1058,6 +1199,10 @@ class FloatingHudController(
     }
 
     fun isConfirmationPending(): Boolean = pendingConfirmation?.isActive == true
+
+    fun cancelPendingConfirmation() {
+        pendingConfirmation?.complete(ConfirmationOutcome.CANCELLED)
+    }
 
     fun tryResolveConfirmationFromUserSpeech(transcript: String): Boolean {
         val def = pendingConfirmation ?: return false
@@ -1075,67 +1220,90 @@ class FloatingHudController(
         summaryText: String,
         destructive: Boolean,
         timeoutMs: Long,
-        deferred: CompletableDeferred<ConfirmationOutcome>
+        deferred: CompletableDeferred<ConfirmationOutcome>,
+        toolName: String
     ) {
         dismissConfirmationCardLocked()
         val (ctx, winType) = resolveOverlayHost() ?: run {
-            deferred.complete(ConfirmationOutcome.CANCELLED)
+            deferred.complete(ConfirmationOutcome.NOT_SHOWN)
             return
         }
-        val wm = activeWm ?: (ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager).also { activeWm = it }
+        val wm = windowManagerOf(ctx)
         val density = ctx.resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
         val reducedMotion = isReducedMotion(ctx)
         val pal = palette()
         val str = AppStrings.forCode(uiLanguageProvider())
         val fd = FlightDeckStrings.forCode(str.langCode)
+        val (yes, no) = DeckCopy.forCode(str.langCode).verbs(toolName)
 
         // Check isTouchExplorationEnabled (NOT isEnabled, since SkyPilot itself is an accessibility service).
         val am = ctx.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
         val touchExplorationActive = am?.isTouchExplorationEnabled == true
         val requireHold = destructive && !touchExplorationActive
 
+        val corner = dp(34).toFloat()
         val cardBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(24).toFloat()
-            setColor(pal.surface1.argb())
+            cornerRadii = floatArrayOf(corner, corner, corner, corner, 0f, 0f, 0f, 0f)
+            setColor(pal.hold.argb())
         }
+        val navBar = wm.currentWindowMetrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom
 
         val container = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = if (str.isRtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
             background = cardBg
-            setPadding(dp(20), dp(18), dp(20), dp(18))
-            elevation = dp(20).toFloat()
+            setPadding(dp(24), dp(22), dp(24), dp(20) + navBar)
         }
 
         val headerRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.BOTTOM
         }
         val titleTv = TextView(ctx).apply {
             text = titleText
-            setTextColor(if (destructive) pal.antiCollision.argb() else pal.text.argb())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            paint.isFakeBoldText = true
+            setTextColor(pal.onHold.argb())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+            readex(600)
+            setPadding(0, 0, dp(12), dp(12))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val countdownTv = TextView(ctx).apply {
-            text = "${timeoutMs / 1000}s"
-            setTextColor(pal.text2.argb())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            fontFeatureSettings = "tnum"
+        val figure = PointerView(ctx, fill = Color.WHITE, line = pal.onHold.argb(), tail = pal.go.argb()).apply {
+            mood = PointerMood.WAITING
+            layoutParams = LinearLayout.LayoutParams(dp(92), dp(92))
         }
         headerRow.addView(titleTv)
-        headerRow.addView(countdownTv)
+        headerRow.addView(figure)
 
+        // The exact content, never shortened: what cannot be read cannot be approved.
         val bodyTv = TextView(ctx).apply {
             text = summaryText
-            setTextColor(pal.text2.argb())
+            setTextColor(0xFF14181A.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            readex(400)
+            setLineSpacing(0f, 1.2f)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+        val bodyScroll = object : android.widget.ScrollView(ctx) {
+            override fun onMeasure(w: Int, h: Int) =
+                super.onMeasure(w, MeasureSpec.makeMeasureSpec((resources.displayMetrics.heightPixels * 0.36f).toInt(), MeasureSpec.AT_MOST))
+        }.apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.WHITE)
+            }
+            addView(bodyTv)
+        }
+        val countdownTv = TextView(ctx).apply {
+            text = "${timeoutMs / 1000}"
+            setTextColor(pal.onHold.argb())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setPadding(0, dp(8), 0, dp(16))
-            maxLines = 6
-            ellipsize = TextUtils.TruncateAt.END
+            readex(500)
+            fontFeatureSettings = "tnum"
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, dp(12))
         }
 
         val btnRow = LinearLayout(ctx).apply {
@@ -1144,20 +1312,20 @@ class FloatingHudController(
         }
 
         val cancelBtn = TextView(ctx).apply {
-            text = str.confirmCancelBtn
+            text = no
             gravity = Gravity.CENTER
-            minimumHeight = dp(52)
+            minimumHeight = dp(56)
             filterTouchesWhenObscured = true
-            setTextColor(pal.text.argb())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            paint.isFakeBoldText = true
+            setTextColor(pal.onHold.argb())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            readex(600)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(16).toFloat()
-                setColor(pal.surface2.argb())
+                cornerRadius = dp(28).toFloat()
+                setColor(pal.onHold.withAlpha(36))
             }
             setPadding(dp(14), dp(12), dp(14), dp(12))
-            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(56), 1f).apply {
                 marginEnd = dp(10)
             }
             setOnClickListener {
@@ -1171,28 +1339,20 @@ class FloatingHudController(
             confirmHoldRunnable = null
         }
 
-        val allowFillColor = if (destructive) pal.antiCollision.argb() else pal.primary.argb()
-        val allowTextColor = if (destructive) pal.onAntiCollision.argb() else pal.onPrimary.argb()
-        val allowBaseColor = if (destructive) {
-            pal.antiCollisionContainer.argb()
-        } else {
-            pal.primary.argb()
-        }
-
         val allowButtonView = HoldFillButtonView(
             context = ctx,
-            baseColor = if (requireHold) allowBaseColor else allowFillColor,
-            fillColor = allowFillColor,
-            labelColor = if (requireHold) pal.onAntiCollisionContainer.argb() else allowTextColor,
-            filledLabelColor = allowTextColor,
-            cornerRadiusPx = dp(16).toFloat(),
-            label = if (requireHold) fd.holdToConfirm else fd.allowAction
+            baseColor = if (requireHold) pal.onHold.withAlpha(150) else pal.onHold.argb(),
+            fillColor = pal.onHold.argb(),
+            labelColor = Color.WHITE,
+            filledLabelColor = Color.WHITE,
+            cornerRadiusPx = dp(28).toFloat(),
+            label = if (requireHold) fd.holdToConfirm else yes
         ).apply {
-            contentDescription = if (requireHold) fd.holdToConfirm else fd.allowAction
+            contentDescription = if (requireHold) fd.holdToConfirm else yes
             isClickable = true
             isFocusable = true
             filterTouchesWhenObscured = true
-            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(56), 1f)
         }
 
         if (!requireHold) {
@@ -1268,18 +1428,18 @@ class FloatingHudController(
         btnRow.addView(allowButtonView)
 
         container.addView(headerRow)
-        container.addView(bodyTv)
+        container.addView(bodyScroll)
+        container.addView(countdownTv)
         container.addView(btnRow)
 
         val scrim = FrameLayout(ctx).apply {
             setBackgroundColor(Color.argb(102, 0, 0, 0)) // 40% scrim
-            setPadding(dp(20), dp(20), dp(20), dp(20))
             addView(
                 container,
                 FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.CENTER
+                    Gravity.BOTTOM
                 )
             )
             addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
@@ -1299,32 +1459,37 @@ class FloatingHudController(
             winType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_SECURE,
+                ScreenPrivacy.secureFlag(serviceContext),
             PixelFormat.TRANSLUCENT
         )
 
         try {
-            wm.addView(scrim, params)
+            try {
+                wm.addView(scrim, params)
+            } catch (e: RuntimeException) {
+                if (!Settings.canDrawOverlays(serviceContext)) throw e
+                Log.w(TAG, "Confirmation card refused by the accessibility overlay, using the app overlay", e)
+                params.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                windowManagerOf(serviceContext).addView(scrim, params)
+            }
             confirmOverlayView = scrim
             if (!reducedMotion) {
                 scrim.alpha = 0f
-                container.scaleX = 0.96f
-                container.scaleY = 0.96f
+                container.translationY = dp(120).toFloat()
                 scrim.animate()
                     .alpha(1f)
                     .setDuration(180L)
                     .setInterpolator(easeOutInterpolator)
                     .start()
                 container.animate()
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(180L)
+                    .translationY(0f)
+                    .setDuration(260L)
                     .setInterpolator(easeOutInterpolator)
                     .start()
             }
             confirmTimer = object : CountDownTimer(timeoutMs, 1000L) {
                 override fun onTick(millisUntilFinished: Long) {
-                    countdownTv.text = "${(millisUntilFinished / 1000L) + 1}s"
+                    countdownTv.text = "${(millisUntilFinished / 1000L) + 1}"
                 }
 
                 override fun onFinish() {
@@ -1333,8 +1498,9 @@ class FloatingHudController(
                     }
                 }
             }.start()
-        } catch (_: Throwable) {
-            deferred.complete(ConfirmationOutcome.CANCELLED)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Confirmation card could not be shown", t)
+            deferred.complete(ConfirmationOutcome.NOT_SHOWN)
         }
     }
 
@@ -1373,6 +1539,8 @@ class FloatingHudController(
     }
 
     fun dismiss() {
+        SkyPilotAccessibilityService.overlayYield = null
+        mainHandler.removeCallbacks(closeBar)
         showRequested = false
         latestSnapshot = null
         pendingConfirmation?.complete(ConfirmationOutcome.CANCELLED)
@@ -1383,8 +1551,6 @@ class FloatingHudController(
             isShowing = false
             snapAnimator?.cancel()
             snapAnimator = null
-            dotPulseAnimator?.cancel()
-            dotPulseAnimator = null
             dismissConfirmationCardLocked()
             removeEdgeGlowLocked()
             aimReticleView?.let { v ->
@@ -1403,15 +1569,6 @@ class FloatingHudController(
             pillDetachedUnexpectedly = false
             isExpanded = false
         }
-    }
-
-    private fun phaseColor(phase: AgentPhase, pal: SkyPilotPalette.Scheme): Int = when (phase) {
-        AgentPhase.LISTENING -> pal.primary.argb()
-        AgentPhase.THINKING, AgentPhase.CONNECTING, AgentPhase.RECONNECTING -> pal.beacon.argb()
-        AgentPhase.ACTING -> pal.runway.argb()
-        AgentPhase.SPEAKING -> pal.contrail.argb()
-        AgentPhase.ERROR -> pal.antiCollision.argb()
-        AgentPhase.IDLE -> pal.text2.argb()
     }
 
     /**
@@ -1560,284 +1717,79 @@ class FloatingHudController(
         }
     }
 
+    /** A solid line around the screen: lime while SkyPilot is in control, orange while it waits for the user. */
     private class EdgeGlowOverlayView(context: Context, initialAccent: Int) : View(context) {
-        private var accentColor = initialAccent
-        private var pulseAlpha = 0.62f
-        private var sweepAngle = 0f
         private val rect = RectF()
         private var cornerRadiusPx = 68f
-
-        private val shaderMatrix = Matrix()
-        private var cachedSweepShader: SweepGradient? = null
-        private var cachedW = 0
-        private var cachedH = 0
-        private var cachedColor = 0
-        private var reducedMotionCached = isReducedMotion(context)
-
-        private val outerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-        }
-        private val innerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-        }
-
-        private val animator = ValueAnimator.ofFloat(0f, 360f).apply {
-            duration = 4200L
-            repeatCount = ValueAnimator.INFINITE
-            addUpdateListener {
-                sweepAngle = it.animatedValue as Float
-                val s = kotlin.math.sin(Math.toRadians(sweepAngle.toDouble())).toFloat()
-                pulseAlpha = 0.44f + 0.28f * ((s + 1f) * 0.5f)
-                invalidate()
-            }
-        }
-
-        private fun rebuildShaderIfNeeded(w: Int, h: Int) {
-            if (w <= 0 || h <= 0) return
-            if (cachedSweepShader != null && cachedW == w && cachedH == h && cachedColor == accentColor) {
-                return
-            }
-            val r = Color.red(accentColor)
-            val g = Color.green(accentColor)
-            val b = Color.blue(accentColor)
-            val secondary = Color.argb(200, (r + 45).coerceAtMost(255), (g + 40).coerceAtMost(255), (b + 30).coerceAtMost(255))
-            val primary = Color.argb(240, r, g, b)
-            val faint = Color.argb(72, r, g, b)
-            val shader = SweepGradient(
-                w / 2f,
-                h / 2f,
-                intArrayOf(primary, faint, secondary, faint, primary),
-                null
-            )
-            cachedSweepShader = shader
-            cachedW = w
-            cachedH = h
-            cachedColor = accentColor
-            outerPaint.shader = shader
-        }
-
-        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-            super.onSizeChanged(w, h, oldw, oldh)
-            rebuildShaderIfNeeded(w, h)
+            strokeWidth = 4f * context.resources.displayMetrics.density
+            color = initialAccent
         }
 
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
-            reducedMotionCached = isReducedMotion(context)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 rootWindowInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius?.let { r ->
                     if (r > 0) cornerRadiusPx = r.toFloat()
                 }
             }
-            if (visibility == VISIBLE && !reducedMotionCached && !animator.isStarted) {
-                animator.start()
-            }
-        }
-
-        override fun onDetachedFromWindow() {
-            animator.cancel()
-            super.onDetachedFromWindow()
         }
 
         fun setPhaseColor(color: Int, active: Boolean) {
-            accentColor = color
-            reducedMotionCached = isReducedMotion(context)
-            rebuildShaderIfNeeded(width, height)
+            line.color = color
             visibility = if (active) VISIBLE else GONE
-            if (active && !reducedMotionCached) {
-                if (!animator.isStarted) animator.start()
-            } else {
-                animator.cancel()
-                pulseAlpha = 0.62f
-                sweepAngle = 0f
-            }
             invalidate()
         }
 
-        fun stopAnimation() {
-            animator.cancel()
-        }
+        fun stopAnimation() = Unit
 
         override fun onDraw(canvas: Canvas) {
-            val w = width.toFloat()
-            val h = height.toFloat()
-            if (w <= 0f || h <= 0f) return
-            rebuildShaderIfNeeded(width, height)
-
-            val density = resources.displayMetrics.density
-            val strokeOuter = 7.5f * density
-            val strokeInner = 2.2f * density
-            val reduced = reducedMotionCached
-
-            outerPaint.strokeWidth = strokeOuter
-            outerPaint.alpha = if (reduced) 165 else (pulseAlpha * 230f).toInt().coerceIn(0, 255)
-            cachedSweepShader?.let { shader ->
-                if (reduced) {
-                    shaderMatrix.reset()
-                } else {
-                    shaderMatrix.setRotate(sweepAngle, w * 0.5f, h * 0.5f)
-                }
-                shader.setLocalMatrix(shaderMatrix)
-            }
-
-            innerPaint.strokeWidth = strokeInner
-            innerPaint.color = accentColor
-            innerPaint.alpha = if (reduced) 185 else (pulseAlpha * 230f).toInt().coerceIn(0, 255)
-
-            rect.set(strokeOuter / 2f, strokeOuter / 2f, w - strokeOuter / 2f, h - strokeOuter / 2f)
-            canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, outerPaint)
-            rect.set(strokeInner / 2f + 2f, strokeInner / 2f + 2f, w - strokeInner / 2f - 2f, h - strokeInner / 2f - 2f)
-            canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, innerPaint)
-        }
-    }
-
-    private class AimReticleOverlayView(
-        context: Context,
-        initialRingColor: Int,
-        initialDotColor: Int
-    ) : View(context) {
-        private var mode = 0
-        private var tx = 0f
-        private var ty = 0f
-        private var sx = 0f
-        private var sy = 0f
-        private var progress = 1f
-        private var anim: ValueAnimator? = null
-        private val hideHandler = Handler(Looper.getMainLooper())
-        private val clearRunnable = Runnable {
-            mode = 0
-            invalidate()
-        }
-
-        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            color = initialRingColor
-        }
-        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = initialDotColor
-        }
-        private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-        }
-
-        fun setColors(ringColor: Int, dotColor: Int) {
-            ringPaint.color = ringColor
-            dotPaint.color = dotColor
-        }
-
-        fun triggerTapReticle(x: Float, y: Float, @Suppress("UNUSED_PARAMETER") label: String) {
-            mode = 1
-            tx = x
-            ty = y
-            startAnim(420L)
-        }
-
-        fun triggerSwipeTrail(x1: Float, y1: Float, x2: Float, y2: Float) {
-            mode = 2
-            sx = x1
-            sy = y1
-            tx = x2
-            ty = y2
-            val dCol = dotPaint.color
-            val rCol = ringPaint.color
-            trailPaint.shader = LinearGradient(
-                sx, sy, tx, ty,
-                Color.argb(30, Color.red(dCol), Color.green(dCol), Color.blue(dCol)),
-                Color.argb(235, Color.red(rCol), Color.green(rCol), Color.blue(rCol)),
-                Shader.TileMode.CLAMP
-            )
-            startAnim(460L)
-        }
-
-        private fun startAnim(dur: Long) {
-            anim?.cancel()
-            hideHandler.removeCallbacks(clearRunnable)
-            if (isReducedMotion(context)) {
-                progress = 0.5f
-                invalidate()
-                hideHandler.postDelayed(clearRunnable, 240L)
-                return
-            }
-            progress = 0f
-            anim = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = dur
-                interpolator = DecelerateInterpolator()
-                addUpdateListener {
-                    progress = it.animatedValue as Float
-                    if (progress >= 0.99f) mode = 0
-                    invalidate()
-                }
-                start()
-            }
-        }
-
-        fun stopAnimation() {
-            anim?.cancel()
-            anim = null
-            hideHandler.removeCallbacks(clearRunnable)
-            mode = 0
-        }
-
-        override fun onDetachedFromWindow() {
-            stopAnimation()
-            super.onDetachedFromWindow()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            if (mode == 0) return
-            val d = resources.displayMetrics.density
-            val fade = (1f - progress).coerceIn(0f, 1f)
-            if (mode == 1) {
-                val radius = if (progress < 0.45f) {
-                    (36f - 20f * (progress / 0.45f)) * d
-                } else {
-                    (16f + 26f * ((progress - 0.45f) / 0.55f)) * d
-                }
-                ringPaint.strokeWidth = 3f * d
-                ringPaint.alpha = (fade * 240).toInt()
-                canvas.drawCircle(tx, ty, radius, ringPaint)
-
-                dotPaint.alpha = (fade * 255).toInt()
-                canvas.drawCircle(tx, ty, 6f * d, dotPaint)
-            } else if (mode == 2) {
-                val curX = sx + (tx - sx) * progress
-                val curY = sy + (ty - sy) * progress
-                trailPaint.strokeWidth = 5f * d
-                trailPaint.alpha = (fade * 245).toInt()
-                canvas.drawLine(sx, sy, curX, curY, trailPaint)
-                dotPaint.alpha = (fade * 255).toInt()
-                canvas.drawCircle(curX, curY, 8f * d, dotPaint)
-            }
+            val half = line.strokeWidth / 2f
+            rect.set(half, half, width - half, height - half)
+            canvas.drawRoundRect(rect, cornerRadiusPx - half, cornerRadiusPx - half, line)
         }
     }
 
     companion object {
-        private val APPROVE_PATTERNS = listOf(
-            "نعم", "أجل", "اجل", "أكيد", "اكيد", "أكد", "اكد", "موافق", "أرسل", "ارسل",
-            "واخا", "أه", "اه", "yes", "confirm", "send", "oui"
-        ).map { word ->
-            Regex("(?<!\\p{L})${Regex.escape(word)}(?!\\p{L})", RegexOption.IGNORE_CASE)
-        }
+        private const val TAG = "SkyPilotHud"
 
-        private val CANCEL_PATTERNS = listOf(
-            "لا", "ألغ", "الغ", "إلغاء", "الغاء", "توقف", "وقف", "بلاش",
-            "no", "cancel", "stop", "non"
-        ).map { word ->
-            Regex("(?<!\\p{L})${Regex.escape(word)}(?!\\p{L})", RegexOption.IGNORE_CASE)
-        }
+        private val APPROVE_WORDS = setOf(
+            "نعم", "أجل", "اجل", "أكيد", "اكيد", "أكد", "اكد", "موافق", "أرسل", "ارسل", "أرسلها", "ارسلها",
+            "واخا", "أه", "اه", "yes", "yeah", "yep", "ok", "okay", "confirm", "confirmed", "approve", "send",
+            "oui", "confirme", "envoie", "envoyer"
+        )
 
+        /** Words that may surround an approval without changing it. */
+        private val NEUTRAL_WORDS = setOf(
+            "please", "it", "now", "go", "ahead", "sure", "the", "message", "that", "this", "just",
+            "من", "فضلك", "الآن", "الان", "الرسالة", "عفاك", "دابا", "ها",
+            "le", "la", "les", "maintenant", "svp", "s'il", "te", "vous", "plaît", "plait", "message"
+        )
+
+        private val CANCEL_WORDS = setOf(
+            "لا", "ألغ", "الغ", "إلغاء", "الغاء", "توقف", "وقف", "بلاش", "ما", "ليس", "مش", "ماشي", "انتظر", "استنى",
+            "no", "not", "never", "cancel", "stop", "wait", "don't", "dont", "nope",
+            "non", "ne", "pas", "annule", "annuler", "attends", "arrête", "arrete"
+        )
+
+        /** Darija negates by wrapping the verb: "ماتسيفطش" means "do not send". */
+        private val DARIJA_NEGATION = Regex("^ما?\\p{L}{2,}ش$")
+        private val WORD = Regex("[\\p{L}\\p{M}']+")
+
+        /**
+         * Approves only when the whole utterance is an approval. "Don't send it" contains "send", and an unclear answer
+         * must leave the card waiting instead of sending something.
+         */
         fun matchConfirmationSpeech(transcript: String): ConfirmationOutcome? {
-            val t = transcript.trim().lowercase(Locale.ROOT)
-            if (t.isEmpty()) return null
-            if (CANCEL_PATTERNS.any { it.containsMatchIn(t) }) {
-                return ConfirmationOutcome.CANCELLED
+            val words = WORD.findAll(transcript.lowercase(Locale.ROOT).replace('’', '\'')).map { it.value }.toList()
+            return when {
+                words.isEmpty() -> null
+                words.any { it in CANCEL_WORDS || DARIJA_NEGATION.matches(it) } -> ConfirmationOutcome.CANCELLED
+                words.any { it in APPROVE_WORDS } && words.all { it in APPROVE_WORDS || it in NEUTRAL_WORDS } ->
+                    ConfirmationOutcome.APPROVED_VOICE
+                else -> null
             }
-            if (APPROVE_PATTERNS.any { it.containsMatchIn(t) }) {
-                return ConfirmationOutcome.APPROVED_VOICE
-            }
-            return null
         }
 
         private fun isReducedMotion(context: Context): Boolean {

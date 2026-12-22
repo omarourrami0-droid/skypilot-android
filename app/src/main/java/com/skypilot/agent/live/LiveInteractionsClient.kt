@@ -164,6 +164,11 @@ class LiveInteractionsClient(
                     }
                 }
 
+                /** Without an answer to the server's goodbye, [onClosed] never comes. */
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(1000, null)
+                }
+
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     val isCurrent = synchronized(socketLock) {
                         if (webSocket !== ws) false

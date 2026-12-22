@@ -206,23 +206,23 @@ class SecurePrefs(context: Context) {
     /** Gemini API key (primary property retained as `apiKey` for backward compatibility). */
     var apiKey: String
         get() = decryptSecret(prefs.getString(KEY_API_KEY, null)).orEmpty()
-        set(value) = storeEncrypted(KEY_API_KEY, value, KEY_ALIAS_SECRETS_V2)
+        set(value) = storeEncrypted(KEY_API_KEY, cleanApiKey(value), KEY_ALIAS_SECRETS_V2)
 
     var openaiApiKey: String
         get() = decryptSecret(prefs.getString(KEY_OPENAI_API_KEY, null)).orEmpty()
-        set(value) = storeEncrypted(KEY_OPENAI_API_KEY, value, KEY_ALIAS_SECRETS_V2)
+        set(value) = storeEncrypted(KEY_OPENAI_API_KEY, cleanApiKey(value), KEY_ALIAS_SECRETS_V2)
 
     var anthropicApiKey: String
         get() = decryptSecret(prefs.getString(KEY_ANTHROPIC_API_KEY, null)).orEmpty()
-        set(value) = storeEncrypted(KEY_ANTHROPIC_API_KEY, value, KEY_ALIAS_SECRETS_V2)
+        set(value) = storeEncrypted(KEY_ANTHROPIC_API_KEY, cleanApiKey(value), KEY_ALIAS_SECRETS_V2)
 
     var openRouterApiKey: String
         get() = decryptSecret(prefs.getString(KEY_OPENROUTER_API_KEY, null)).orEmpty()
-        set(value) = storeEncrypted(KEY_OPENROUTER_API_KEY, value, KEY_ALIAS_SECRETS_V2)
+        set(value) = storeEncrypted(KEY_OPENROUTER_API_KEY, cleanApiKey(value), KEY_ALIAS_SECRETS_V2)
 
     var customApiKey: String
         get() = decryptSecret(prefs.getString(KEY_CUSTOM_API_KEY, null)).orEmpty()
-        set(value) = storeEncrypted(KEY_CUSTOM_API_KEY, value, KEY_ALIAS_SECRETS_V2)
+        set(value) = storeEncrypted(KEY_CUSTOM_API_KEY, cleanApiKey(value), KEY_ALIAS_SECRETS_V2)
 
     var openRouterModelId: String
         get() = prefs.getString(KEY_OPENROUTER_MODEL, DEFAULT_OPENROUTER_MODEL)
@@ -314,7 +314,7 @@ class SecurePrefs(context: Context) {
         set(value) = prefs.edit().putString(KEY_MODEL, value.id).apply()
 
     var thinkingLevel: ThinkingLevel
-        get() = ThinkingLevel.fromWire(prefs.getString(KEY_THINKING, ThinkingLevel.LOW.wireValue))
+        get() = ThinkingLevel.fromWire(prefs.getString(KEY_THINKING, ThinkingLevel.MINIMAL.wireValue))
         set(value) = prefs.edit().putString(KEY_THINKING, value.wireValue).apply()
 
     var trustLevel: TrustLevel
@@ -361,6 +361,34 @@ class SecurePrefs(context: Context) {
     var edgeGlowEnabled: Boolean
         get() = prefs.getBoolean(KEY_EDGE_GLOW, true)
         set(value) = prefs.edit().putBoolean(KEY_EDGE_GLOW, value).apply()
+
+    /** When a model's free daily allowance comes back; 0 when it is not used up. */
+    fun usedUpUntil(modelId: String): Long = prefs.getLong(usedUpKey(modelId), 0L)
+
+    fun markUsedUp(modelId: String, until: Long) = prefs.edit().putLong(usedUpKey(modelId), until).apply()
+
+    /** The allowance belongs to the key's project, so a new key starts afresh. */
+    private fun usedUpKey(modelId: String) = "used_up_${modelId}_${apiKeyFor(AiProvider.GEMINI).hashCode()}"
+
+    /** Names of skills whose switch differs from its default: built-in ones are on, added ones are off. */
+    var changedSkills: Set<String>
+        get() = prefs.getStringSet("changed_skills", emptySet()).orEmpty().toSet()
+        set(value) = prefs.edit().putStringSet("changed_skills", value).apply()
+
+    /** Films every mission into the app's private storage. */
+    var filmMissions: Boolean
+        get() = prefs.getBoolean("film_missions", true)
+        set(value) = prefs.edit().putBoolean("film_missions", value).apply()
+
+    /** The floating bar as a small round button that opens when touched, instead of the full bar. */
+    var smallBar: Boolean
+        get() = prefs.getBoolean("small_bar", true)
+        set(value) = prefs.edit().putBoolean("small_bar", value).apply()
+
+    /** How long the pointer flies to a control before it taps, in milliseconds. */
+    var pointerTravelMs: Long
+        get() = prefs.getLong("pointer_travel_ms", 210L).coerceIn(80L, 900L)
+        set(value) = prefs.edit().putLong("pointer_travel_ms", value).apply()
 
     var aimReticleEnabled: Boolean
         get() = prefs.getBoolean(KEY_AIM_RETICLE, true)
@@ -409,7 +437,7 @@ class SecurePrefs(context: Context) {
         }
 
     var themeMode: String
-        get() = prefs.getString(KEY_THEME_MODE, "dark") ?: "dark"
+        get() = prefs.getString(KEY_THEME_MODE, "system") ?: "system"
         set(value) = prefs.edit().putString(KEY_THEME_MODE, value).apply()
 
     /** Interface language: "en" (default), "ar", "fr", or "system". */
@@ -420,6 +448,10 @@ class SecurePrefs(context: Context) {
     var dynamicColorEnabled: Boolean
         get() = prefs.getBoolean(KEY_DYNAMIC_COLOR, false)
         set(value) = prefs.edit().putBoolean(KEY_DYNAMIC_COLOR, value).apply()
+
+    var setupDone: Boolean
+        get() = prefs.getBoolean("setup_done", false)
+        set(value) = prefs.edit().putBoolean("setup_done", value).apply()
 
     var privacyConsentVersion: Int
         get() = prefs.getInt(KEY_PRIVACY_CONSENT_VER, 0)
@@ -685,7 +717,11 @@ class SecurePrefs(context: Context) {
         private const val KEY_NOTES_LEGACY = "agent_notes"
         private const val KEY_NOTES_ENC = "enc_agent_notes"
 
+        /** A pasted key can carry line breaks or invisible direction marks, which are illegal in an HTTP header. */
+        fun cleanApiKey(raw: String): String = raw.filter { it in '!'..'~' }
+
         const val BLOB_ROUTINES = "enc_routines_v1"
         const val BLOB_MISSIONS = "enc_missions_v1"
+        const val BLOB_AUTOMATIONS = "enc_automations_v1"
     }
 }

@@ -7,9 +7,10 @@ package com.skypilot.agent.ui
  * (`value.toInt()`) read from one source. Semantic roles live in [SkyPilotTheme]; never use these
  * directly inside screen composables.
  *
- * WCAG AA contrast (computed, verified by PaletteContrastTest):
- * dark text 16.6:1, text-2 8.2:1, primary 10.0:1, runway 10.1:1, beacon 10.3:1, anti-collision 6.7:1;
- * light text 17.2:1, text-2 6.5:1, primary 5.2:1, runway 5.1:1, beacon 5.8:1, anti-collision 5.1:1.
+ * The world is an airport apron: concrete and asphalt neutrals, the lime of a hi-vis vest, the orange of a lit wand.
+ * Two colours carry meaning and nothing else may use them as decoration:
+ * [Scheme.go] = SkyPilot is working, [Scheme.hold] = it waits for you.
+ * Every text pair meets WCAG AA, verified by PaletteContrastTest.
  */
 object SkyPilotPalette {
 
@@ -37,62 +38,71 @@ object SkyPilotPalette {
         val antiCollisionContainer: Long,
         val onAntiCollisionContainer: Long,
         val contrail: Long,
-        val orbDeep: Long,
-        val orbLight: Long
+        val go: Long,
+        val onGo: Long,
+        val onGoMuted: Long,
+        val hold: Long,
+        val onHold: Long
     )
 
     val Dark = Scheme(
-        canvas = 0xFF0D1317,
-        surface1 = 0xFF141B20,
-        surface2 = 0xFF1A2329,
-        surface3 = 0xFF222D34,
-        hairline = 0xFF24303A,
-        outline = 0xFF3A4954,
-        text = 0xFFECF2F5,
-        text2 = 0xFF9DAEB9,
-        primary = 0xFF7CC7EC,
-        onPrimary = 0xFF06212E,
-        primaryContainer = 0xFF123447,
-        onPrimaryContainer = 0xFFD6EEFA,
-        runway = 0xFF5FD49A,
-        onRunway = 0xFF04241A,
-        runwayContainer = 0xFF10301F,
-        beacon = 0xFFF2B65A,
-        beaconContainer = 0xFF33260F,
-        antiCollision = 0xFFFF6B5E,
+        canvas = 0xFF14181A,
+        surface1 = 0xFF1C2225,
+        surface2 = 0xFF252C30,
+        surface3 = 0xFF2F383C,
+        hairline = 0xFF2C3438,
+        outline = 0xFF64727A,
+        text = 0xFFF1F5F3,
+        text2 = 0xFFA9B5B3,
+        primary = 0xFFD3F03C,
+        onPrimary = 0xFF14181A,
+        primaryContainer = 0xFF333C12,
+        onPrimaryContainer = 0xFFE8FA8F,
+        runway = 0xFFA9D94A,
+        onRunway = 0xFF14181A,
+        runwayContainer = 0xFF2C3712,
+        beacon = 0xFFFF9A5C,
+        beaconContainer = 0xFF42240F,
+        antiCollision = 0xFFFF8A7A,
         onAntiCollision = 0xFF2B0503,
-        antiCollisionContainer = 0xFF3A1512,
-        onAntiCollisionContainer = 0xFFFFD9D4,
-        contrail = 0xFFB9E6FA,
-        orbDeep = 0xFF0A3550,
-        orbLight = 0xFFE8F7FF
+        antiCollisionContainer = 0xFF45190F,
+        onAntiCollisionContainer = 0xFFFFDAD3,
+        contrail = 0xFFF1F5F3,
+        go = 0xFFD3F03C,
+        onGo = 0xFF14181A,
+        onGoMuted = 0xFF3A4510,
+        hold = 0xFFFF6A1A,
+        onHold = 0xFF1C0B00
     )
 
     val Light = Scheme(
-        canvas = 0xFFF3F6F8,
+        canvas = 0xFFEDF1F0,
         surface1 = 0xFFFFFFFF,
-        surface2 = 0xFFE8EEF2,
-        surface3 = 0xFFDCE4E9,
-        hairline = 0xFFD3DCE2,
-        outline = 0xFF8C9BA6,
-        text = 0xFF0D1317,
-        text2 = 0xFF4B5B66,
-        primary = 0xFF0B6E99,
+        surface2 = 0xFFE0E7E5,
+        surface3 = 0xFFD3DCDA,
+        hairline = 0xFFD5DCDA,
+        outline = 0xFF7A8886,
+        text = 0xFF14181A,
+        text2 = 0xFF4E5A59,
+        primary = 0xFF14181A,
         onPrimary = 0xFFFFFFFF,
-        primaryContainer = 0xFFD3ECF8,
-        onPrimaryContainer = 0xFF04273A,
-        runway = 0xFF12784A,
+        primaryContainer = 0xFFD9F63F,
+        onPrimaryContainer = 0xFF14181A,
+        runway = 0xFF46630A,
         onRunway = 0xFFFFFFFF,
-        runwayContainer = 0xFFD5F2E2,
-        beacon = 0xFF8A5300,
-        beaconContainer = 0xFFFBEBCF,
-        antiCollision = 0xFFC2321F,
+        runwayContainer = 0xFFDDF08B,
+        beacon = 0xFF9A3B00,
+        beaconContainer = 0xFFFFDCC7,
+        antiCollision = 0xFFB3261E,
         onAntiCollision = 0xFFFFFFFF,
-        antiCollisionContainer = 0xFFFBDDD8,
+        antiCollisionContainer = 0xFFFADAD5,
         onAntiCollisionContainer = 0xFF4A0E07,
-        contrail = 0xFF3A97C4,
-        orbDeep = 0xFF063B57,
-        orbLight = 0xFFCDEBFA
+        contrail = 0xFF14181A,
+        go = 0xFFD9F63F,
+        onGo = 0xFF14181A,
+        onGoMuted = 0xFF3A4510,
+        hold = 0xFFFF6A1A,
+        onHold = 0xFF1C0B00
     )
 
     fun forDark(isDark: Boolean): Scheme = if (isDark) Dark else Light

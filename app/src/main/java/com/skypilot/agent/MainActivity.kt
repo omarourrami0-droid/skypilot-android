@@ -1,5 +1,11 @@
 package com.skypilot.agent
 
+import java.util.UUID
+import com.skypilot.agent.record.Films
+import com.skypilot.agent.i18n.DeckCopy
+import com.skypilot.agent.i18n.AutomationStrings
+import com.skypilot.agent.automation.AutomationTrigger
+import com.skypilot.agent.automation.Automation
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
@@ -36,7 +42,10 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import com.skypilot.agent.accessibility.SkyPilotAccessibilityService
+import com.skypilot.agent.automation.AutomationScheduler
+import com.skypilot.agent.automation.AutomationStore
 import com.skypilot.agent.compat.DeviceCompatibility
+import com.skypilot.agent.config.ScreenPrivacy
 import com.skypilot.agent.config.SecurePrefs
 import com.skypilot.agent.config.TrustLevel
 import com.skypilot.agent.control.DevicePowerUnlockManager
@@ -64,6 +73,7 @@ import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import java.lang.ref.WeakReference
 
 class MainActivity : FragmentActivity(), SkyPilotActions {
 
@@ -96,7 +106,7 @@ class MainActivity : FragmentActivity(), SkyPilotActions {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Security H5: prevent screenshots, screen-recorders, and Recents thumbnails from exposing API keys or unlock settings
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        window.setFlags(ScreenPrivacy.secureFlag(this), WindowManager.LayoutParams.FLAG_SECURE)
         prefs = SecurePrefs(this)
         historyStore = MissionHistoryStore(this, prefs)
         applyEdgeToEdgeForTheme(isDark = prefs.themeMode != "light")
@@ -124,8 +134,8 @@ class MainActivity : FragmentActivity(), SkyPilotActions {
             val rev = uiRevision
             val useDark = when (prefs.themeMode) {
                 "light" -> false
-                "system" -> systemDark
-                else -> true
+                "dark" -> true
+                else -> systemDark
             }
             val useDynamic = prefs.dynamicColorEnabled
             val strings = AppStrings.forCode(prefs.uiLanguage)
@@ -155,11 +165,15 @@ class MainActivity : FragmentActivity(), SkyPilotActions {
             historyStore.pruneExpired()
             val missions = historyStore.loadMissions()
             val routines = historyStore.loadRoutines()
+            val automations = AutomationStore(prefs).load()
+            // Force-stopping the app drops its alarms, so restore them on launch.
+            automations.forEach { AutomationScheduler.sync(applicationContext, it) }
             val notes = prefs.getAllNotes()
             AgentStateStore.update {
                 it.copy(
                     missions = missions,
                     routines = routines,
+                    automations = automations,
                     memoryNotes = notes,
                     trustLevel = prefs.trustLevel
                 )
@@ -185,8 +199,15 @@ class MainActivity : FragmentActivity(), SkyPilotActions {
         handleIncomingIntent(intent)
     }
 
+    override fun onStop() {
+        super.onStop()
+        coveredByOtherApp = WeakReference(this)
+    }
+
     override fun onResume() {
         super.onResume()
+        coveredByOtherApp = null
+        window.setFlags(ScreenPrivacy.secureFlag(this), WindowManager.LayoutParams.FLAG_SECURE)
         refreshPermissions()
     }
 
@@ -285,12 +306,6 @@ class MainActivity : FragmentActivity(), SkyPilotActions {
     override fun onSendText(text: String) = sendTextWithDisplay(text, text)
 
     private fun sendTextWithDisplay(modelText: String, displayText: String) {
-        val s = currentStrings()
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            onRequestRuntimePermissions()
-            Toast.makeText(this, s.micPermissionNeededToast, Toast.LENGTH_SHORT).show()
-            return
-        }
         SkyPilotForegroundService.sendText(this, modelText, displayText)
     }
 
@@ -456,9 +471,51 @@ class MainActivity : FragmentActivity(), SkyPilotActions {
         }
     }
 
+    override fun onSetAutomationEnabled(automationId: String, enabled: Boolean) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val store = AutomationStore(prefs)
+            store.update(automationId) { it.copy(enabled = enabled) }
+            store.load().firstOrNull { it.id == automationId }
+                ?.let { AutomationScheduler.sync(applicationContext, it) }
+        }
+    }
+
+    override fun onDeleteAutomation(automationId: String) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            AutomationStore(prefs).delete(automationId)
+            AutomationScheduler.cancel(applicationContext, automationId)
+        }
+    }
+
+    override fun onShareFilm(filmId: String) {
+        val film = Films.of(this, filmId) ?: return
+        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", film)
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
+    }
+
+    override fun onTakeOver() = SkyPilotForegroundService.takeOver(this)
+
+    override fun onCarryOn() = SkyPilotForegroundService.carryOn(this)
+
+    /** Tapping the button in the app is the owner's approval, so no confirmation card is needed here. */
+    override fun onScheduleDaily(prompt: String, hour: Int, minute: Int, onResult: (String) -> Unit) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val automation = Automation("auto_${UUID.randomUUID().toString().take(8)}", prompt, AutomationTrigger.AtTime(hour, minute))
+            val saved = AutomationStore(prefs).save(automation)
+            if (saved) AutomationScheduler.sync(applicationContext, automation)
+            withContext(Dispatchers.Main) {
+                val copy = DeckCopy.forCode(prefs.uiLanguage)
+                val when_ = AutomationStrings.forCode(prefs.uiLanguage).describe(automation.trigger)
+                onResult(if (saved) copy.scheduled(when_) else copy.notFinished)
+            }
+        }
+    }
+
     override fun onDeleteMission(missionId: String) {
         lifecycleScope.launch(Dispatchers.IO) {
+            val film = historyStore.loadMissions().firstOrNull { it.id == missionId }?.filmId.orEmpty()
             val updated = historyStore.deleteMission(missionId)
+            if (film.isNotEmpty() && updated.none { it.filmId == film }) Films.delete(applicationContext, film)
             AgentStateStore.update { it.copy(missions = updated) }
         }
     }
@@ -466,6 +523,7 @@ class MainActivity : FragmentActivity(), SkyPilotActions {
     override fun onClearAllMissions() {
         lifecycleScope.launch(Dispatchers.IO) {
             historyStore.clearAllMissions()
+            Films.deleteAll(applicationContext)
             AgentStateStore.update { it.copy(missions = emptyList()) }
         }
     }
@@ -573,6 +631,10 @@ class MainActivity : FragmentActivity(), SkyPilotActions {
         )
     }
 
+    override fun onOpenAppInfo() {
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+    }
+
     override fun onOpenOemCompatibilitySettings() {
         DeviceCompatibility.openOemOptimizationSettings(this)
     }
@@ -621,6 +683,18 @@ class MainActivity : FragmentActivity(), SkyPilotActions {
     }
 
     companion object {
+        private var coveredByOtherApp: WeakReference<MainActivity>? = null
+
+        /**
+         * Puts SkyPilot behind the home screen while it works in another app. Otherwise "back" out of that app shows SkyPilot
+         * again, and the task goes wrong from there.
+         */
+        fun stepAside() {
+            val covered = coveredByOtherApp?.get() ?: return
+            coveredByOtherApp = null
+            covered.runOnUiThread { if (!covered.isFinishing) covered.moveTaskToBack(true) }
+        }
+
         private const val BIOMETRIC_GATE_KEY_ALIAS = "skypilot_biometric_gate_v1"
     }
 }
