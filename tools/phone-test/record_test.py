@@ -65,7 +65,8 @@ def someone_is_touching(seconds=5):
 
 def session_running():
     """Somebody is working with SkyPilot: a test would speak into their session and close it."""
-    return "isForeground=true" in sh(f"dumpsys activity services {PKG}")
+    # Asked for the session's own service: "Use from a computer" also runs in the foreground, but nobody is talking to it.
+    return "isForeground=true" in sh(f"dumpsys activity services {PKG}/.service.SkyPilotForegroundService")
 
 
 RECEIVER = f"{PKG}/.testing.TestCommandReceiver"  # in debug builds only
