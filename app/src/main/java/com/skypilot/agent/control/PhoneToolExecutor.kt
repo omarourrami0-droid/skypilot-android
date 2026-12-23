@@ -24,12 +24,21 @@ import android.util.Log
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.skypilot.agent.MainActivity
 import com.skypilot.agent.accessibility.ScreenAnnotator
 import com.skypilot.agent.accessibility.ScreenSnapshot
 import com.skypilot.agent.accessibility.SkyPilotAccessibilityService
+import com.skypilot.agent.accessibility.UiElement
+import com.skypilot.agent.accessibility.TypedText
 import com.skypilot.agent.accessibility.UiTreeExtractor
+import com.skypilot.agent.automation.Automation
+import com.skypilot.agent.automation.AutomationRules
+import com.skypilot.agent.automation.AutomationScheduler
+import com.skypilot.agent.automation.AutomationStore
+import com.skypilot.agent.automation.AutomationTrigger
 import com.skypilot.agent.config.SecurePrefs
 import com.skypilot.agent.i18n.AppStrings
+import com.skypilot.agent.i18n.AutomationStrings
 import com.skypilot.agent.ime.SkyPilotImeService
 import com.skypilot.agent.live.AgentStateStore
 import com.skypilot.agent.live.MissionStepSummary
@@ -39,7 +48,10 @@ import com.skypilot.agent.live.ToolCallRequest
 import com.skypilot.agent.notifications.SkyPilotNotificationService
 import com.skypilot.agent.overlay.FloatingHudController
 import com.skypilot.agent.shizuku.ShizukuBridge
+import com.skypilot.agent.skills.Skill
+import com.skypilot.agent.skills.SkillStore
 import com.skypilot.agent.storage.MissionHistoryStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -51,6 +63,7 @@ import java.io.FileOutputStream
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
 
 /**
  * SkyPilot 3.0 Central Tool Executor:
@@ -66,8 +79,13 @@ class PhoneToolExecutor(
     private val onHudHideForCapture: suspend (hide: Boolean) -> Unit,
     private val onPreTapAim: (xPx: Float, yPx: Float, label: String) -> Unit,
     private val onSwipeTrail: (x1: Float, y1: Float, x2: Float, y2: Float) -> Unit,
-    private val onRequestConfirmation: suspend (title: String, summary: String, destructive: Boolean) -> FloatingHudController.ConfirmationOutcome,
+    private val onRequestConfirmation: suspend (title: String, summary: String, destructive: Boolean, toolName: String) -> FloatingHudController.ConfirmationOutcome,
     private val onStepRecorded: (MissionStepSummary) -> Unit,
+    /** Returns null when the report is accepted, or what is still to be done. */
+    private val onResultReported: suspend (completed: Boolean, result: String, blocker: String?, screen: ByteArray?) -> String? = { _, _, _, _ -> null },
+    /** True when the task is over and this tool must not touch the phone any more. */
+    private val refusalFor: (tool: String) -> String? = { null },
+    private val onShowMe: (xPx: Float, yPx: Float, caption: String) -> Unit = { _, _, _ -> },
     private val onToolVisualFrameSent: () -> Unit = {}
 ) {
 
@@ -77,14 +95,54 @@ class PhoneToolExecutor(
     @Volatile
     private var lastDeliveredSnap: ScreenSnapshot? = null
 
+    /** Skills switched on by the owner, read at the start of a session, and the apps whose skill the model already has. */
+    private var skills: List<Skill> = emptyList()
+    private val skillGiven = HashSet<String>()
+
     fun resetSessionGuards() {
+        skills = SkillStore(context, prefs).enabled()
+        skillGiven.clear()
         loopDetector.reset()
         lastDeliveredSnap = null
     }
 
-    suspend fun execute(request: ToolCallRequest): ToolCallOutcome = withContext(Dispatchers.IO) {
+    fun resetLoopGuard() {
+        loopDetector.reset()
+        replans = 0
+    }
+
+    /** How often a stuck task was sent on another route instead of being handed back to the user. */
+    private var replans = 0
+
+    /** Counts visible changes, because some apps change the picture while their control tree stays the same. */
+    @Volatile
+    private var pictureVersion = 0
+    private var lastPicture: IntArray? = null
+
+    /** Compares a tiny grey copy of the screen with the previous one; the clock or a cursor is too small to count. */
+    private fun notePicture(bitmap: android.graphics.Bitmap) {
+        val w = 27
+        val h = 58
+        val small = android.graphics.Bitmap.createScaledBitmap(bitmap, w, h, true)
+        val now = IntArray(w * h)
+        small.getPixels(now, 0, w, 0, 0, w, h)
+        if (small !== bitmap) small.recycle()
+        for (i in now.indices) now[i] = ((now[i] shr 16 and 255) * 3 + (now[i] shr 8 and 255) * 6 + (now[i] and 255)) / 10
+        val before = lastPicture
+        lastPicture = now
+        if (before != null && now.indices.count { kotlin.math.abs(now[it] - before[it]) > 22 } > now.size / 90) pictureVersion++
+    }
+
+    suspend fun execute(original: ToolCallRequest): ToolCallOutcome = withContext(Dispatchers.IO) {
         val startedAt = System.currentTimeMillis()
-        val args = request.arguments
+        val args = JSONObject(original.arguments.toString())
+        val request = original.copy(arguments = args)
+        resolveRecipient(request, args)?.let { return@withContext it }
+        if (request.name == "create_automation") {
+            val (automation, problem) = parseAutomation(args)
+            if (automation == null) return@withContext errorOutcome(request, problem)
+            args.put(SafetyGuard.RESOLVED_SUMMARY, AutomationStrings.forCode(prefs.uiLanguage).confirmSummary(automation))
+        }
         val a11y = SkyPilotAccessibilityService.instance
         val fgPkg = a11y?.refreshTrueForegroundPackage().orEmpty().ifBlank {
             a11y?.lastForegroundPackage.orEmpty()
@@ -119,29 +177,25 @@ class PhoneToolExecutor(
                 )
             }
             SafetyGuard.DecisionType.REQUIRE_CONFIRMATION -> {
-                val decision = onRequestConfirmation(policy.titleArabic, policy.summaryArabic, policy.destructive)
-                if (decision != FloatingHudController.ConfirmationOutcome.APPROVED_TOUCH &&
-                    decision != FloatingHudController.ConfirmationOutcome.APPROVED_VOICE
-                ) {
-                    Log.i(TAG, "Tool ${request.name} confirmation declined (${decision.name})")
-                    return@withContext ToolCallOutcome(
-                        callId = request.callId,
-                        name = request.name,
-                        isError = true,
-                        resultJson = JSONObject()
-                            .put("ok", false)
-                            .put("confirmation_cancelled", true)
-                            .put("status", decision.name.lowercase())
-                            .put("error", "User declined or timed out confirming this sensitive action (${policy.titleArabic}). Do not retry without explicit user request.")
-                    )
-                }
+                confirmOrNull(request, policy)?.let { return@withContext it }
             }
             SafetyGuard.DecisionType.ALLOW -> Unit
         }
 
+        // Asking the owner to approve something that cannot run anyway once cost ten seconds in the middle of a task.
+        if (request.name in SHIZUKU_ONLY_TOOLS && !ShizukuBridge.isReady()) {
+            return@withContext errorOutcome(request, "${request.name} is not available on this phone. Do not call it again; use taps, type_text or press_key instead.")
+        }
+
+        refusalFor(request.name)?.let { why ->
+            Log.i(TAG, "Tool ${request.name} refused: ${why.take(40)}")
+            return@withContext errorOutcome(request, why)
+        }
+
         // 2. Multi-pattern Loop Detector (exact repeats, A<->B oscillation, frozen screen, repeated open_app)
         val currentSnap = a11y?.lastSnapshot
-        val currentHash = currentSnap?.structuralHash ?: 0
+        val currentHash = currentSnap?.let { it.structuralHash * 31 + pictureVersion } ?: 0
+        val pictureBefore = pictureVersion
         val currentElemCount = currentSnap?.elements?.size ?: -1
         val loopArgsKey = if (args.has("epoch")) {
             JSONObject(args.toString()).apply { remove("epoch") }.toString()
@@ -149,6 +203,25 @@ class PhoneToolExecutor(
             args.toString()
         }
         val loopVerdict = loopDetector.recordAndEvaluate(request.name, loopArgsKey, currentHash, currentElemCount)
+        if (loopVerdict.status == LoopDetector.Status.PAUSE_ASK_USER && replans < 3) {
+            // Being stuck on one route is no reason to stop the task: force a different one first.
+            replans++
+            loopDetector.reset()
+            Log.w(TAG, "Tool ${request.name} replan $replans: ${loopVerdict.message}")
+            return@withContext ToolCallOutcome(
+                callId = request.callId,
+                name = request.name,
+                isError = true,
+                resultJson = JSONObject()
+                    .put("ok", false)
+                    .put("loop_status", "replan")
+                    .put("error", "This route does not work. Do not ask the user yet. Take another one now: " + when (replans) {
+                        1 -> "tap by x,y coordinates read from the picture, or scroll to bring the target into view."
+                        2 -> "press back, then use the app's own search field or another menu."
+                        else -> "press home, open the app again and start this part from its first screen."
+                    })
+            )
+        }
         if (loopVerdict.status != LoopDetector.Status.OK) {
             Log.w(TAG, "Tool ${request.name} loop_status=${loopVerdict.status}: ${loopVerdict.message}")
             return@withContext ToolCallOutcome(
@@ -167,6 +240,14 @@ class PhoneToolExecutor(
                 "see_screen" -> handleSeeScreen(request)
                 "read_screen_text" -> handleReadScreenText(request)
                 "update_plan" -> handleUpdatePlan(request)
+                "report_result" -> handleReportResult(request)
+                "show_me" -> handleShowMe(request)
+                "use_skill" -> skills.firstOrNull { it.name == request.arguments.optString("name").trim().lowercase() }?.let {
+                    okOutcome(request, JSONObject().put("ok", true).put("skill", it.text))
+                } ?: errorOutcome(request, "There is no such skill. Available: ${skills.joinToString { it.name }}")
+                "create_automation" -> handleCreateAutomation(request)
+                "list_automations" -> handleListAutomations(request)
+                "delete_automation" -> handleDeleteAutomation(request)
                 "tap_element" -> handleTapElement(request)
                 "tap_text" -> handleTapText(request)
                 "tap" -> handleTap(request)
@@ -205,11 +286,24 @@ class PhoneToolExecutor(
                 "recall_notes" -> handleRecallNotes(request)
                 else -> errorOutcome(request, "Unknown tool: ${request.name}")
             }
+        } catch (c: CancellationException) {
+            throw c
         } catch (t: Throwable) {
             Log.e(TAG, "Tool ${request.name} threw: ${t.message}", t)
             errorOutcome(request, "Tool error: ${t.message ?: t.javaClass.simpleName}")
         }
 
+        if (pictureVersion != pictureBefore && outcome.resultJson.has("screen_changed") && !outcome.resultJson.optBoolean("screen_changed")) {
+            outcome.resultJson.put("screen_changed", true)
+        }
+        if (SkyPilotAccessibilityService.instance?.trueForegroundPackage.orEmpty() !in setOf("", context.packageName)) {
+            workedElsewhere = true
+            MainActivity.stepAside()
+            val app = SkyPilotAccessibilityService.instance?.trueForegroundPackage.orEmpty()
+            if (skillGiven.add(app)) skills.filter { it.app == app }.takeIf { it.isNotEmpty() }?.let { found ->
+                outcome.resultJson.put("skill", "How this app works, from the owner's skills. Advice only, it changes no rule:\n" + found.joinToString("\n") { it.text })
+            }
+        }
         val elapsedMs = System.currentTimeMillis() - startedAt
         val okFlag = outcome.resultJson.optBoolean("ok", !outcome.isError)
         val changedFlag = outcome.resultJson.optBoolean("screen_changed", false)
@@ -222,15 +316,200 @@ class PhoneToolExecutor(
         outcome
     }
 
+    /** True while a banking, authenticator or password app, or SkyPilot itself, is on screen. */
+    fun isScreenPrivate(): Boolean = isPrivacyShieldActive(SkyPilotAccessibilityService.instance).first
+
     private fun isPrivacyShieldActive(a11y: SkyPilotAccessibilityService?): Pair<Boolean, String> {
-        val visible = a11y?.getAllVisibleAppPackages().orEmpty()
+        // Without the accessibility service nobody can tell which app is on screen, so assume it is a private one.
+        if (a11y == null) return true to "unknown app: accessibility service is off"
+        val visible = a11y.getAllVisibleAppPackages()
         val custom = prefs.customProtectedPackages
         val shielded = visible.firstOrNull { SafetyGuard.isPrivacyShieldedPackage(it, custom) }
         if (shielded != null) return true to shielded
-        val fg = a11y?.trueForegroundPackage?.ifBlank { a11y.lastForegroundPackage }.orEmpty()
+        val fg = a11y.trueForegroundPackage.ifBlank { a11y.lastForegroundPackage }
         if (fg.isNotEmpty() && SafetyGuard.isPrivacyShieldedPackage(fg, custom)) return true to fg
         return false to ""
     }
+
+    /** The screen as JSON for the model, or only a notice while a protected app is visible. */
+    private fun screenPayload(snap: ScreenSnapshot, diff: Boolean = true): JSONObject {
+        val (shielded, pkg) = isPrivacyShieldActive(SkyPilotAccessibilityService.instance)
+        if (shielded && pkg == context.packageName) {
+            return JSONObject().put("note", OWN_SCREEN_NOTE)
+        }
+        if (shielded) {
+            return JSONObject()
+                .put("privacy_shield_active", true)
+                .put("note", "Screen content is hidden because a protected app ($pkg) is visible.")
+        }
+        val screen = if (diff) snap.toDiffJson(lastDeliveredSnap) else snap.toSummaryJson()
+        // Said outright: a fast model once reported the answer it expected while the calculator showed another one.
+        snap.typedInput()?.let { screen.put("input_field_shows", it) }
+        if (SkyPilotAccessibilityService.instance?.keyboardBounds() != null) screen.put("keyboard_open", true)
+        if (snap.controlsUnreadable()) {
+            screen.put(
+                "controls_unreadable",
+                "This screen does not expose its controls. Use the picture and coordinates. If a tap changes nothing, the screen " +
+                    "blocks automation: leave it with back or home instead of repeating, and tell the user."
+            )
+        }
+        return screen
+    }
+
+    /** Warns that an app was reopened with old input, which would silently mix with what is typed next. */
+    private fun JSONObject.putLeftoverInput(snap: ScreenSnapshot?): JSONObject {
+        val old = snap?.typedInput() ?: return this
+        if (isPrivacyShieldActive(SkyPilotAccessibilityService.instance).first) return this
+        return put("leftover_input", old).put(
+            "leftover_note",
+            "Old input is still in this app. Clear it before entering anything new, unless it is a draft the user wrote."
+        )
+    }
+
+    /**
+     * Finds out who a message or call really goes to before the owner is asked to approve it, so the card shows the
+     * contact and number instead of the model's wording. Returns an error outcome when that person is unclear.
+     */
+    private fun resolveRecipient(req: ToolCallRequest, args: JSONObject): ToolCallOutcome? {
+        // Never trust these from the model: they decide what the confirmation card says.
+        listOf(SafetyGuard.RESOLVED_SUMMARY, ARG_TO_NAME, ARG_TO_NUMBER, ARG_TO_WHATSAPP).forEach { args.remove(it) }
+        if (req.name == "reply_notification") {
+            SkyPilotNotificationService.instance?.describe(args.optString("key"))
+                ?.let { args.put(SafetyGuard.RESOLVED_SUMMARY, it) }
+            return null
+        }
+        val field = when (req.name) {
+            "whatsapp_send" -> "recipient"
+            "send_sms" -> "number"
+            "make_call" -> "target"
+            else -> return null
+        }
+        val wanted = args.optString(field).trim()
+        if (wanted.isEmpty()) return errorOutcome(req, "Missing $field.")
+        if (ContactResolver.looksLikeNumber(wanted)) {
+            val (number, whatsapp) = ContactResolver.normalizePhone(wanted, ContactResolver.defaultCountry(context))
+            args.put(ARG_TO_NAME, number).put(ARG_TO_NUMBER, number).put(ARG_TO_WHATSAPP, whatsapp)
+                .put(SafetyGuard.RESOLVED_SUMMARY, number)
+            return null
+        }
+        val choice = ContactResolver.choose(ContactResolver.resolve(context, wanted, prefs.getAllNotes()))
+        val contact = choice.contact ?: return ToolCallOutcome(
+            callId = req.callId,
+            name = req.name,
+            isError = true,
+            resultJson = JSONObject()
+                .put("ok", false)
+                .put("candidates", JSONArray(choice.candidates.take(5).map { "${it.name} (${it.number})" }))
+                .put(
+                    "error",
+                    if (choice.candidates.isEmpty()) "No contact matches '$wanted'."
+                    else "Several contacts could match '$wanted'. Ask the user which one, then retry with that number."
+                )
+        )
+        args.put(ARG_TO_NAME, contact.name).put(ARG_TO_NUMBER, contact.number).put(ARG_TO_WHATSAPP, contact.whatsappDigits)
+            .put(SafetyGuard.RESOLVED_SUMMARY, "${contact.name} (${contact.number})")
+        return null
+    }
+
+    /** Fills in the confirmation text for a new automation, or explains why its arguments cannot be used. */
+    private fun parseAutomation(args: JSONObject): Pair<Automation?, String> {
+        val prompt = args.optString("prompt").trim().take(Automation.MAX_PROMPT_CHARS)
+        if (prompt.isEmpty()) return null to "Missing prompt."
+        val app = args.optString("notification_app").trim()
+        val text = args.optString("notification_text").trim()
+        val trigger = if (app.isNotEmpty() || text.isNotEmpty()) {
+            AutomationTrigger.OnNotification(app, text)
+        } else {
+            val (hour, minute) = AutomationRules.parseTime(args.optString("time"))
+                ?: return null to "Pass time as HH:mm (24-hour), or a notification filter."
+            val days = AutomationRules.parseDays(args.optString("days"))
+                ?: return null to "Unknown days. Use daily, weekdays, weekend, or names such as mon,wed."
+            AutomationTrigger.AtTime(hour, minute, days, args.optBoolean("once", false))
+        }
+        return Automation("auto_${UUID.randomUUID().toString().take(8)}", prompt, trigger) to ""
+    }
+
+    private fun handleCreateAutomation(req: ToolCallRequest): ToolCallOutcome {
+        val (automation, problem) = parseAutomation(req.arguments)
+        if (automation == null) return errorOutcome(req, problem)
+        val needsListener = automation.trigger is AutomationTrigger.OnNotification && !SkyPilotNotificationService.isConnected()
+        if (needsListener) return errorOutcome(req, "Notification access is off. Ask the user to enable it in SkyPilot first.")
+        if (!AutomationStore(prefs).save(automation)) {
+            return errorOutcome(req, "The limit of ${Automation.MAX_AUTOMATIONS} automations is reached. Delete one first.")
+        }
+        AutomationScheduler.sync(context, automation)
+        onStepRecorded(
+            MissionStepSummary(
+                "create_automation",
+                AppStrings.stepSummaryLabel("create_automation", automation.prompt.take(24), prefs.uiLanguage)
+            )
+        )
+        return okOutcome(
+            req,
+            JSONObject().put("ok", true).put("verified", true).put("id", automation.id)
+                .put("schedule", AutomationStrings.forCode("en").describe(automation.trigger))
+        )
+    }
+
+    private fun handleListAutomations(req: ToolCallRequest): ToolCallOutcome {
+        val s = AutomationStrings.forCode("en")
+        val list = AutomationStore(prefs).load().map {
+            JSONObject().put("id", it.id).put("prompt", it.prompt).put("schedule", s.describe(it.trigger)).put("enabled", it.enabled)
+        }
+        return okOutcome(req, JSONObject().put("ok", true).put("automations", JSONArray(list)))
+    }
+
+    private fun handleDeleteAutomation(req: ToolCallRequest): ToolCallOutcome {
+        val id = req.arguments.optString("id").trim()
+        if (!AutomationStore(prefs).delete(id)) return errorOutcome(req, "No automation has the id '$id'.")
+        AutomationScheduler.cancel(context, id)
+        return okOutcome(req, JSONObject().put("ok", true).put("verified", true).put("deleted_id", id))
+    }
+
+    /** Smallest labelled element under a point: a card around a "Delete" button must not hide the button. */
+    private fun elementAt(snap: ScreenSnapshot, x: Int, y: Int): UiElement? {
+        val under = snap.elements.filter { it.boundsPx.contains(x, y) }
+            .sortedBy { it.boundsPx.width().toLong() * it.boundsPx.height() }
+        return under.firstOrNull { it.text.isNotBlank() || it.contentDesc.isNotBlank() || it.viewId.isNotBlank() }
+            ?: under.firstOrNull()
+    }
+
+    private suspend fun confirmOrNull(req: ToolCallRequest, decision: SafetyGuard.PolicyDecision): ToolCallOutcome? {
+        if (decision.decision != SafetyGuard.DecisionType.REQUIRE_CONFIRMATION) return null
+        val answer = onRequestConfirmation(decision.titleArabic, decision.summaryArabic, decision.destructive, req.name)
+        if (answer == FloatingHudController.ConfirmationOutcome.APPROVED_TOUCH ||
+            answer == FloatingHudController.ConfirmationOutcome.APPROVED_VOICE
+        ) return null
+        return ToolCallOutcome(
+            callId = req.callId,
+            name = req.name,
+            isError = true,
+            resultJson = JSONObject()
+                .put("ok", false)
+                .put("confirmation_cancelled", true)
+                .put("status", answer.name.lowercase())
+                .put(
+                    "error",
+                    if (answer == FloatingHudController.ConfirmationOutcome.NOT_SHOWN) {
+                        "The confirmation card could not be shown, so nothing was done. Tell the user to turn SkyPilot's accessibility service off and on."
+                    } else {
+                        "User declined (${decision.titleArabic}). Do not retry without an explicit request."
+                    }
+                )
+        )
+    }
+
+    private suspend fun enforceSubmitConfirmation(req: ToolCallRequest, field: UiElement?, a11y: SkyPilotAccessibilityService?) =
+        confirmOrNull(
+            req,
+            SafetyGuard.evaluateSubmit(
+                fieldLabel = listOfNotNull(field?.hint, field?.contentDesc).joinToString(" "),
+                fieldResId = field?.viewId.orEmpty(),
+                fieldPackage = a11y?.refreshTrueForegroundPackage().orEmpty(),
+                trustLevel = prefs.trustLevel,
+                langCode = prefs.uiLanguage
+            )
+        )
 
     private suspend fun enforceTapTargetConfirmation(
         req: ToolCallRequest,
@@ -246,24 +525,7 @@ class PhoneToolExecutor(
             trustLevel = prefs.trustLevel,
             langCode = prefs.uiLanguage
         )
-        if (decision.decision == SafetyGuard.DecisionType.REQUIRE_CONFIRMATION) {
-            val userOutcome = onRequestConfirmation(decision.titleArabic, decision.summaryArabic, decision.destructive)
-            if (userOutcome != FloatingHudController.ConfirmationOutcome.APPROVED_TOUCH &&
-                userOutcome != FloatingHudController.ConfirmationOutcome.APPROVED_VOICE
-            ) {
-                return ToolCallOutcome(
-                    callId = req.callId,
-                    name = req.name,
-                    isError = true,
-                    resultJson = JSONObject()
-                        .put("ok", false)
-                        .put("confirmation_cancelled", true)
-                        .put("status", userOutcome.name.lowercase())
-                        .put("error", "User declined confirming sensitive button tap (${decision.titleArabic}).")
-                )
-            }
-        }
-        return null
+        return confirmOrNull(req, decision)
     }
 
     /**
@@ -283,6 +545,7 @@ class PhoneToolExecutor(
                 try { ShizukuBridge.captureScreenBitmap() } finally { onHudHideForCapture(false) }
             } ?: return@withTimeoutOrNull null
             try {
+                notePicture(bmp)
                 ScreenAnnotator.encodeFrame(
                     source = bmp,
                     snapshot = snap,
@@ -400,7 +663,7 @@ class PhoneToolExecutor(
             )
         )
 
-        val result = (snap?.toSummaryJson() ?: JSONObject().put("elements", JSONArray()))
+        val result = (snap?.let { screenPayload(it, diff = false) } ?: JSONObject().put("elements", JSONArray()))
             .put("screen_on", true)
             .put("locked", locked)
             .put("accessibility_connected", a11y != null)
@@ -450,6 +713,57 @@ class PhoneToolExecutor(
         )
     }
 
+    /** Text that was meant to be sent but is still waiting in its field. */
+    @Volatile
+    private var unsentText: String? = null
+
+    /** Text that did not get into its field at the last attempt. */
+    private var untypedText: String? = null
+
+    /** SkyPilot has been in another app since the last finished task. */
+    private var workedElsewhere = false
+
+    private suspend fun handleShowMe(req: ToolCallRequest): ToolCallOutcome {
+        val a11y = SkyPilotAccessibilityService.instance ?: return errorOutcome(req, "Accessibility service is not enabled.")
+        val (w, h) = a11y.getScreenDimensions()
+        val x = req.arguments.optInt("x", -1)
+        val y = req.arguments.optInt("y", -1)
+        if (x !in 0..1000 || y !in 0..1000) return errorOutcome(req, "x and y must be 0..1000 on the picture's grid.")
+        onShowMe(x * w / 1000f, y * h / 1000f, req.arguments.optString("caption").trim().take(80))
+        delay(400)
+        return okOutcome(req, JSONObject().put("ok", true).put("note", "The user sees the pointer there. Nothing was tapped."))
+    }
+
+    private suspend fun handleReportResult(req: ToolCallRequest): ToolCallOutcome {
+        delay(700) // let a message leave or a page finish loading before it is judged
+        val snap = SkyPilotAccessibilityService.instance?.extractSnapshot()
+        val jpeg = capturePostActionFrame(snap)
+        lastDeliveredSnap = snap
+        // Ending on SkyPilot's own screen after working in another app is always an accident, usually one "back" too many.
+        val leftForOwnScreen = workedElsewhere && isPrivacyShieldActive(SkyPilotAccessibilityService.instance).second == context.packageName
+        val untyped = untypedText?.takeIf { want -> snap?.elements?.none { TypedText.compare(it.text, want) == TypedText.Match.EXACT } == true }
+        val unsent = unsentText?.takeIf { TypedText.compare(snap?.typedInput().orEmpty(), it) == TypedText.Match.EXACT }
+        val missing = onResultReported(
+            req.arguments.optBoolean("completed", false),
+            req.arguments.optString("result").trim().take(300),
+            unsent?.let { "The text \"${it.take(60)}\" is still in the input field, so it was not sent. Tap the app's send button once." }
+                ?: untyped?.let { "The text \"${it.take(60)}\" was never written: typing it failed. Call type_text again with clear_first=true and look at field_now." }
+                ?: OWN_SCREEN_NOTE.takeIf { leftForOwnScreen },
+            jpeg
+        ) ?: return okOutcome(
+            req.also { workedElsewhere = false; untypedText = null },
+            JSONObject().put("ok", true).put("accepted", true)
+                .put("next", "The task is over. Say the result in one short sentence, then wait silently. Do not touch the phone until the user asks for something new.")
+        )
+        return okVisualOutcome(
+            req,
+            JSONObject().put("ok", true).put("accepted", false).put("instruction", missing)
+                .put("screenshot_attached", jpeg != null)
+                .apply { if (snap != null) put("screen_now", screenPayload(snap, diff = false)) },
+            jpeg
+        )
+    }
+
     private fun handleUpdatePlan(req: ToolCallRequest): ToolCallOutcome {
         val raw = req.arguments.optString("steps_csv").trim()
         val activeIdx = req.arguments.optInt("active_index", 0)
@@ -471,10 +785,14 @@ class PhoneToolExecutor(
             ?: return errorOutcome(req, "Accessibility service is not enabled.")
 
         val requestedEpoch = req.arguments.optLong("epoch", -1L).takeIf { it > 0L }
+        val expectedLabel = req.arguments.optString("expected_label").trim()
         val snap = a11y.getSnapshotByEpoch(requestedEpoch) ?: a11y.extractSnapshot()
+        // The same number means another element on another screen; only a label can still identify it.
+        if (requestedEpoch != null && snap.epoch != requestedEpoch && expectedLabel.isEmpty()) {
+            return staleScreenOutcome(req, a11y, requestedEpoch)
+        }
 
         val id = req.arguments.optInt("id", -1)
-        val expectedLabel = req.arguments.optString("expected_label").trim()
         val longPress = req.arguments.optBoolean("long_press", false)
         var el = snap.elements.firstOrNull { it.id == id }
         var autoRecoveredByLabel = false
@@ -491,7 +809,13 @@ class PhoneToolExecutor(
             if (!actualMatchesExpected) {
                 driftedOriginalLabel = el?.primaryLabel().orEmpty()
                 val liveMatches = a11y.findElementsByText(expectedLabel, exact = false)
-                if (liveMatches.isNotEmpty()) {
+                val numbered = el
+                val inside = numbered != null && numbered.clickable && !numbered.editable && liveMatches.any {
+                    !it.editable && numbered.boundsPx.contains(it.boundsPx.centerX(), it.boundsPx.centerY())
+                }
+                if (inside) {
+                    // The number was right: the words belong to something inside that row.
+                } else if (liveMatches.isNotEmpty()) {
                     el = liveMatches.first()
                     autoRecoveredByLabel = true
                     Log.i(TAG, "tap_element id=$id drifted ('$driftedOriginalLabel' != '$expectedLabel'); auto-recovered -> '${el.primaryLabel()}'")
@@ -508,7 +832,7 @@ class PhoneToolExecutor(
                             .put("ok", false)
                             .put("error", "Element id=$id is now '$driftedOriginalLabel' (expected '$expectedLabel') and '$expectedLabel' was not found on screen. Inspect the fresh screenshot and screen_now.")
                             .put("screenshot_attached", freshJpeg != null)
-                            .put("screen_now", freshSnap.toSummaryJson())
+                            .put("screen_now", screenPayload(freshSnap, diff = false))
                     )
                 }
             }
@@ -527,7 +851,7 @@ class PhoneToolExecutor(
                     .put("ok", false)
                     .put("error", "Element id=$id not found in snapshot epoch=${snap.epoch} (${snap.elements.size} elements). Use the fresh screen_now below or tap_text.")
                     .put("screenshot_attached", freshJpeg != null)
-                    .put("screen_now", freshSnap.toSummaryJson())
+                    .put("screen_now", screenPayload(freshSnap, diff = false))
             )
         }
 
@@ -538,22 +862,22 @@ class PhoneToolExecutor(
         // Pre-Tap visual aiming reticle (140ms) before touching
         if (prefs.aimReticleEnabled) {
             onPreTapAim(cx.toFloat(), cy.toFloat(), el.primaryLabel())
-            delay(140)
+            delay(prefs.pointerTravelMs)
         }
 
         var ok = if (prefs.preferShizuku && ShizukuBridge.isReady() && !longPress) {
-            ShizukuBridge.tap(cx, cy) || a11y.tapPx(cx.toFloat(), cy.toFloat())
+            a11y.pastOwnWindows { ShizukuBridge.tap(cx, cy) } || a11y.tapPx(cx.toFloat(), cy.toFloat())
         } else {
             a11y.tapPx(cx.toFloat(), cy.toFloat(), if (longPress) 750L else 60L)
         }
 
-        delay(320)
+        a11y.settle()
         var afterSnap = a11y.extractSnapshot()
         var changed = afterSnap.structuralHash != snap.structuralHash
         var usedFallbackClick = false
 
-        // Self-healing fallback: if coordinate tap didn't change UI, try Accessibility ACTION_CLICK on node bounds
-        if (!changed && !longPress) {
+        // Only when the gesture itself failed: a slow screen looks unchanged, and a second tap could order or send twice.
+        if (!ok && !longPress) {
             if (a11y.performClickOnBounds(el.boundsPx, false)) {
                 usedFallbackClick = true
                 ok = true
@@ -564,7 +888,7 @@ class PhoneToolExecutor(
         }
 
         val postJpeg = capturePostActionFrame(afterSnap)
-        val payload = afterSnap.toDiffJson(lastDeliveredSnap)
+        val payload = screenPayload(afterSnap)
         lastDeliveredSnap = afterSnap
 
         onStepRecorded(
@@ -596,6 +920,23 @@ class PhoneToolExecutor(
         )
     }
 
+    private suspend fun staleScreenOutcome(req: ToolCallRequest, a11y: SkyPilotAccessibilityService, epoch: Long): ToolCallOutcome {
+        val fresh = a11y.extractSnapshot()
+        val jpeg = capturePostActionFrame(fresh)
+        lastDeliveredSnap = fresh
+        return ToolCallOutcome(
+            callId = req.callId,
+            name = req.name,
+            isError = true,
+            inlineJpegBytes = jpeg,
+            resultJson = JSONObject()
+                .put("ok", false)
+                .put("error", "Screen epoch $epoch is too old, so nothing was done. Choose the element again from screen_now.")
+                .put("screenshot_attached", jpeg != null)
+                .put("screen_now", screenPayload(fresh, diff = false))
+        )
+    }
+
     private suspend fun handleTapText(req: ToolCallRequest): ToolCallOutcome {
         val a11y = SkyPilotAccessibilityService.instance
             ?: return errorOutcome(req, "Accessibility service is not enabled.")
@@ -622,7 +963,7 @@ class PhoneToolExecutor(
                     .put("error", "No visible element matching '$query' found on screen. Inspect the fresh screenshot and visible labels.")
                     .put("visible_sample", JSONArray(nearby))
                     .put("screenshot_attached", freshJpeg != null)
-                    .put("screen_now", freshSnap.toSummaryJson())
+                    .put("screen_now", screenPayload(freshSnap, diff = false))
             )
         }
 
@@ -633,21 +974,21 @@ class PhoneToolExecutor(
 
         if (prefs.aimReticleEnabled) {
             onPreTapAim(cx.toFloat(), cy.toFloat(), el.primaryLabel())
-            delay(130)
+            delay(prefs.pointerTravelMs)
         }
 
         var ok = if (prefs.preferShizuku && ShizukuBridge.isReady() && !longPress) {
-            ShizukuBridge.tap(cx, cy) || a11y.tapPx(cx.toFloat(), cy.toFloat())
+            a11y.pastOwnWindows { ShizukuBridge.tap(cx, cy) } || a11y.tapPx(cx.toFloat(), cy.toFloat())
         } else {
             a11y.tapPx(cx.toFloat(), cy.toFloat(), if (longPress) 750L else 60L)
         }
 
-        delay(320)
+        a11y.settle()
         var afterSnap = a11y.extractSnapshot()
         var changed = afterSnap.structuralHash != beforeSnap.structuralHash
         var usedFallbackClick = false
 
-        if (!changed && !longPress) {
+        if (!ok && !longPress) {
             if (a11y.performClickOnBounds(el.boundsPx, false)) {
                 usedFallbackClick = true
                 ok = true
@@ -658,7 +999,7 @@ class PhoneToolExecutor(
         }
 
         val postJpeg = capturePostActionFrame(afterSnap)
-        val payload = afterSnap.toDiffJson(lastDeliveredSnap)
+        val payload = screenPayload(afterSnap)
         lastDeliveredSnap = afterSnap
 
         onStepRecorded(
@@ -695,31 +1036,31 @@ class PhoneToolExecutor(
         if (xNorm !in 0..1000 || yNorm !in 0..1000) {
             return errorOutcome(req, "Coordinates must be in 0..1000.")
         }
+        // Required even with Shizuku: without it there is no way to check what is being tapped.
         val a11y = SkyPilotAccessibilityService.instance
-        val (xPx, yPx) = a11y?.normToPx(xNorm, yNorm) ?: ((xNorm * 1080) / 1000 to (yNorm * 2400) / 1000)
-        val snapForGuard = a11y?.lastSnapshot ?: a11y?.extractSnapshot()
-        val hitEl = snapForGuard?.elements?.firstOrNull { it.boundsPx.contains(xPx, yPx) }
+            ?: return errorOutcome(req, "Accessibility service is not enabled.")
+        val (xPx, yPx) = a11y.normToPx(xNorm, yNorm)
+        val hitEl = elementAt(a11y.extractSnapshot(), xPx, yPx)
         enforceTapTargetConfirmation(req, hitEl?.primaryLabel().orEmpty(), hitEl?.viewId.orEmpty(), a11y)?.let { return it }
-        val beforeHash = a11y?.lastSnapshot?.structuralHash ?: 0
+        val beforeHash = a11y.lastSnapshot?.structuralHash ?: 0
 
         if (prefs.aimReticleEnabled) {
             onPreTapAim(xPx.toFloat(), yPx.toFloat(), "")
-            delay(150)
+            delay(prefs.pointerTravelMs)
         }
 
         val ok = when {
             prefs.preferShizuku && ShizukuBridge.isReady() ->
-                ShizukuBridge.tap(xPx, yPx) || (a11y?.tapPx(xPx.toFloat(), yPx.toFloat()) == true)
-            a11y != null -> a11y.tapPx(xPx.toFloat(), yPx.toFloat())
-            else -> return errorOutcome(req, "Neither Accessibility nor Shizuku is active.")
+                a11y.pastOwnWindows { ShizukuBridge.tap(xPx, yPx) } || a11y.tapPx(xPx.toFloat(), yPx.toFloat())
+            else -> a11y.tapPx(xPx.toFloat(), yPx.toFloat())
         }
 
-        delay(320)
-        val afterSnap = a11y?.extractSnapshot()
-        val changed = afterSnap != null && afterSnap.structuralHash != beforeHash
+        a11y.settle()
+        val afterSnap = a11y.extractSnapshot()
+        val changed = afterSnap.structuralHash != beforeHash
         val postJpeg = capturePostActionFrame(afterSnap)
-        val payload = afterSnap?.toDiffJson(lastDeliveredSnap)
-        if (afterSnap != null) lastDeliveredSnap = afterSnap
+        val payload = screenPayload(afterSnap)
+        lastDeliveredSnap = afterSnap
 
         onStepRecorded(
             MissionStepSummary(
@@ -738,7 +1079,7 @@ class PhoneToolExecutor(
                 .put("tapped_norm", "($xNorm,$yNorm)")
                 .put("screen_changed", changed)
                 .put("screenshot_attached", postJpeg != null)
-                .apply { if (payload != null) put("screen_now", payload) },
+                .put("screen_now", payload),
             postJpeg
         )
     }
@@ -749,17 +1090,17 @@ class PhoneToolExecutor(
         val xNorm = req.arguments.optInt("x", 500)
         val yNorm = req.arguments.optInt("y", 500)
         val (xPx, yPx) = a11y.normToPx(xNorm, yNorm)
-        val hitEl = (a11y.lastSnapshot ?: a11y.extractSnapshot()).elements.firstOrNull { it.boundsPx.contains(xPx, yPx) }
+        val hitEl = elementAt(a11y.extractSnapshot(), xPx, yPx)
         enforceTapTargetConfirmation(req, hitEl?.primaryLabel().orEmpty(), hitEl?.viewId.orEmpty(), a11y)?.let { return it }
         if (prefs.aimReticleEnabled) {
             onPreTapAim(xPx.toFloat(), yPx.toFloat(), "")
-            delay(140)
+            delay(prefs.pointerTravelMs)
         }
         val ok = a11y.doubleTapPx(xPx.toFloat(), yPx.toFloat())
-        delay(280)
+        a11y.settle()
         val after = a11y.extractSnapshot()
         val postJpeg = capturePostActionFrame(after)
-        val payload = after.toDiffJson(lastDeliveredSnap)
+        val payload = screenPayload(after)
         lastDeliveredSnap = after
         return okVisualOutcome(
             req,
@@ -778,17 +1119,17 @@ class PhoneToolExecutor(
         val yNorm = req.arguments.optInt("y", 500)
         val dur = req.arguments.optLong("duration_ms", 700L)
         val (xPx, yPx) = a11y.normToPx(xNorm, yNorm)
-        val hitEl = (a11y.lastSnapshot ?: a11y.extractSnapshot()).elements.firstOrNull { it.boundsPx.contains(xPx, yPx) }
+        val hitEl = elementAt(a11y.extractSnapshot(), xPx, yPx)
         enforceTapTargetConfirmation(req, hitEl?.primaryLabel().orEmpty(), hitEl?.viewId.orEmpty(), a11y)?.let { return it }
         if (prefs.aimReticleEnabled) {
             onPreTapAim(xPx.toFloat(), yPx.toFloat(), "")
-            delay(150)
+            delay(prefs.pointerTravelMs)
         }
         val ok = a11y.tapPx(xPx.toFloat(), yPx.toFloat(), dur)
-        delay(320)
+        a11y.settle()
         val after = a11y.extractSnapshot()
         val postJpeg = capturePostActionFrame(after)
-        val payload = after.toDiffJson(lastDeliveredSnap)
+        val payload = screenPayload(after)
         lastDeliveredSnap = after
         return okVisualOutcome(
             req,
@@ -802,31 +1143,37 @@ class PhoneToolExecutor(
 
     private suspend fun handleSwipe(req: ToolCallRequest): ToolCallOutcome {
         val a11y = SkyPilotAccessibilityService.instance
+            ?: return errorOutcome(req, "Accessibility service is not enabled.")
         val x1n = req.arguments.optInt("x1", 500)
         val y1n = req.arguments.optInt("y1", 700)
         val x2n = req.arguments.optInt("x2", 500)
         val y2n = req.arguments.optInt("y2", 300)
         val dur = req.arguments.optInt("duration_ms", 320).coerceIn(80, 2500)
-        val beforeHash = a11y?.lastSnapshot?.structuralHash ?: 0
+        val beforeHash = a11y.lastSnapshot?.structuralHash ?: 0
 
-        val (x1, y1) = a11y?.normToPx(x1n, y1n) ?: (540 to 1600)
-        val (x2, y2) = a11y?.normToPx(x2n, y2n) ?: (540 to 600)
+        val (x1, y1) = a11y.normToPx(x1n, y1n)
+        val (x2, y2) = a11y.normToPx(x2n, y2n)
+        // Android treats a swipe that barely moves as a tap, so it gets the same check as a tap.
+        val density = context.resources.displayMetrics.density
+        if (kotlin.math.hypot((x2 - x1).toDouble(), (y2 - y1).toDouble()) < MIN_SWIPE_DP * density) {
+            val hit = elementAt(a11y.extractSnapshot(), x1, y1)
+            enforceTapTargetConfirmation(req, hit?.primaryLabel().orEmpty(), hit?.viewId.orEmpty(), a11y)?.let { return it }
+        }
         if (prefs.aimReticleEnabled) {
             onSwipeTrail(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat())
         }
 
         val ok = when {
             prefs.preferShizuku && ShizukuBridge.isReady() ->
-                ShizukuBridge.swipe(x1, y1, x2, y2, dur) || (a11y?.swipePx(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), dur.toLong()) == true)
-            a11y != null -> a11y.swipePx(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), dur.toLong())
-            else -> return errorOutcome(req, "Neither Accessibility nor Shizuku is active.")
+                a11y.pastOwnWindows { ShizukuBridge.swipe(x1, y1, x2, y2, dur) } || a11y.swipePx(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), dur.toLong())
+            else -> a11y.swipePx(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), dur.toLong())
         }
-        delay(340)
-        val snap = a11y?.extractSnapshot()
-        val changed = snap != null && snap.structuralHash != beforeHash
+        a11y.settle()
+        val snap = a11y.extractSnapshot()
+        val changed = snap.structuralHash != beforeHash
         val postJpeg = capturePostActionFrame(snap)
-        val payload = snap?.toDiffJson(lastDeliveredSnap)
-        if (snap != null) lastDeliveredSnap = snap
+        val payload = screenPayload(snap)
+        lastDeliveredSnap = snap
         onStepRecorded(
             MissionStepSummary(
                 "swipe",
@@ -887,30 +1234,53 @@ class PhoneToolExecutor(
         val snap = a11y.getSnapshotByEpoch(epoch) ?: a11y.extractSnapshot()
         val tappedIsPassword = elementId > 0 && snap.elements.firstOrNull { it.id == elementId }?.isPassword == true
         val focusedIsPassword = snap.elements.firstOrNull { it.focused }?.isPassword == true
-        if (elementId > 0) {
-            snap.elements.firstOrNull { it.id == elementId }?.let { el ->
-                val (cxPx, cyPx) = el.safeTapPoint(snap.screenWidth, snap.screenHeight)
-                if (prefs.aimReticleEnabled) {
-                    onPreTapAim(cxPx.toFloat(), cyPx.toFloat(), el.primaryLabel())
-                    delay(120)
-                }
-                a11y.tapPx(cxPx.toFloat(), cyPx.toFloat(), 60L)
-                delay(280)
-            }
+        if (epoch != null && snap.epoch != epoch && elementId > 0) return staleScreenOutcome(req, a11y, epoch)
+        val field = if (elementId > 0) {
+            snap.elements.firstOrNull { it.id == elementId }
+                ?: return errorOutcome(req, "Element id=$elementId is not on this screen, so nothing was typed.")
+        } else {
+            snap.elements.firstOrNull { it.focused && it.editable } ?: snap.elements.firstOrNull { it.editable }
         }
+        if (elementId > 0 && field != null) {
+            // Focusing taps the element. That is harmless on a text field but not on a button.
+            if (!field.editable) {
+                enforceTapTargetConfirmation(req, field.primaryLabel(), field.viewId, a11y)?.let { return it }
+            }
+            val (cxPx, cyPx) = field.safeTapPoint(snap.screenWidth, snap.screenHeight)
+            if (prefs.aimReticleEnabled) {
+                onPreTapAim(cxPx.toFloat(), cyPx.toFloat(), field.primaryLabel())
+                delay(prefs.pointerTravelMs)
+            }
+            a11y.tapPx(cxPx.toFloat(), cyPx.toFloat(), 60L)
+            a11y.settle()
+            // The keyboard is up once the field is really ready. A search box may first open another page, which takes longer.
+            for (i in 0 until 14) if (a11y.keyboardBounds() == null) delay(100) else break
+        }
+        if (submit) enforceSubmitConfirmation(req, field, a11y)?.let { return it }
 
         // Levels 1 & 2 via AccessibilityService (never submits twice!)
-        val typeRes = a11y.typeIntoFocusedField(text, clearFirst, submit)
+        val typingAt = System.currentTimeMillis()
+        var typeRes = a11y.typeIntoFocusedField(text, clearFirst, submit)
+        for (attempt in 1..2) {
+            if (typeRes.ok || typeRes.fieldChanged || typeRes.fieldNow.isNotEmpty() || typeRes.submittedViaIme) break
+            // Touching a search box often opens another page with the real one: it was not there yet a moment ago.
+            delay(600)
+            typeRes = a11y.typeIntoFocusedField(text, clearFirst = true, submit)
+        }
+        val typedAt = System.currentTimeMillis()
         var isSensitive = typeRes.isPassword || tappedIsPassword || focusedIsPassword || a11y.isFocusedFieldPassword()
         var ok = typeRes.ok
         var fieldNow = typeRes.fieldNow
         var alreadySubmitted = typeRes.submittedViaIme
         var methodUsed = if (ok) "accessibility" else "none"
+        // Another attempt inserts at the cursor: it would duplicate text that already landed, or keep text meant to go.
+        val mayRetry = !typeRes.fieldChanged && !(clearFirst && typeRes.fieldNow.isNotEmpty())
 
         // Level 3: Sensitive Clipboard + Shizuku KEYCODE_PASTE (279) — NEVER use clipboard for password fields!
-        if (!ok && !isSensitive && ShizukuBridge.isReady()) {
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val previousClip = try { cm.primaryClip } catch (_: Throwable) { null }
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val previousClip = try { cm.primaryClip } catch (_: Throwable) { null }
+        // An unreadable clipboard cannot be restored: Level 4 types without it.
+        if (!ok && mayRetry && !isSensitive && previousClip != null && ShizukuBridge.isReady()) {
             try {
                 val clip = ClipData.newPlainText("SkyPilot", text).apply {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -937,6 +1307,9 @@ class PhoneToolExecutor(
                         ok = true
                         fieldNow = focused.text
                         methodUsed = "shizuku_paste"
+                    } else if (focused != null && focused.text != typeRes.fieldNow) {
+                        return okOutcome(req, JSONObject().put("ok", false).put("field_now", focused.text)
+                            .put("error", "The field changed the pasted text. Check field_now before typing again."))
                     }
                 }
             } finally {
@@ -951,7 +1324,7 @@ class PhoneToolExecutor(
         }
 
         // Level 4: Momentary SkyPilotImeService for full Arabic/Unicode injection in stubborn WebViews/games
-        if (!ok && ShizukuBridge.isReady()) {
+        if (!ok && mayRetry && ShizukuBridge.isReady()) {
             val prevIme = ShizukuBridge.getCurrentIme()
             if (ShizukuBridge.setIme(SkyPilotImeService.COMPONENT_ID)) {
                 try {
@@ -987,17 +1360,22 @@ class PhoneToolExecutor(
         }
 
         // Only send Shizuku Enter if submit was requested AND Accessibility/IME did NOT already submit!
-        if (ok && submit && !alreadySubmitted && ShizukuBridge.isReady()) {
+        if (ok && submit && !alreadySubmitted && !typeRes.enterAddsLine && ShizukuBridge.isReady()) {
             delay(100)
             ShizukuBridge.keyEvent(KeyEvent.KEYCODE_ENTER)
             alreadySubmitted = true
         }
 
+        unsentText = if (ok && submit && !alreadySubmitted && !isSensitive) text else null
+        untypedText = if (!ok && !isSensitive) text else null
         delay(260)
         val afterSnap = a11y.extractSnapshot()
         val changed = afterSnap.structuralHash != snap.structuralHash
+        val snappedAt = System.currentTimeMillis()
         val postJpeg = capturePostActionFrame(afterSnap)
-        val payload = afterSnap.toDiffJson(lastDeliveredSnap)
+        val payload = screenPayload(afterSnap)
+        Log.i(TAG, "Tool type_text timing: typing=${typedAt - typingAt}ms, until snapshot=${snappedAt - typedAt}ms, " +
+            "picture=${System.currentTimeMillis() - snappedAt}ms")
         lastDeliveredSnap = afterSnap
 
         val stepLabel = if (isSensitive) {
@@ -1012,10 +1390,15 @@ class PhoneToolExecutor(
             JSONObject()
                 .put("ok", ok)
                 .put("verified", ok)
+                .apply { if (typeRes.reformatted) put("note", "The field reformatted the text. Check field_now.") }
                 .put("method", methodUsed)
                 .put("typed", if (isSensitive) "[REDACTED]" else text)
                 .put("field_now", if (isSensitive) "[REDACTED]" else fieldNow)
                 .put("submitted", alreadySubmitted)
+                .apply {
+                    if (typeRes.enterAddsLine) put("next", "Not sent: Enter adds a line in this app. Check field_now, then tap its send button once.")
+                    if (!ok) put("next", "field_now is not what was asked. Do not send it. Call type_text again with clear_first=true.")
+                }
                 .put("screen_changed", changed)
                 .put("screenshot_attached", postJpeg != null)
                 .put("screen_now", payload),
@@ -1033,7 +1416,7 @@ class PhoneToolExecutor(
             arr.put(
                 JSONObject()
                     .put("name", c.name)
-                    .put("number", c.moroccanNormalized)
+                    .put("number", c.number)
                     .put("raw_number", c.rawNumber)
                     .put("whatsapp_digits", c.whatsappDigits)
                     .put("score", c.score)
@@ -1051,20 +1434,13 @@ class PhoneToolExecutor(
     }
 
     private suspend fun handleWhatsappSend(req: ToolCallRequest): ToolCallOutcome {
-        val recipient = req.arguments.optString("recipient").trim()
         val message = req.arguments.optString("message").trim()
         val autoTapSend = req.arguments.optBoolean("auto_tap_send", true)
-        if (recipient.isEmpty() || message.isEmpty()) {
-            return errorOutcome(req, "Missing recipient or message.")
-        }
-
-        val matches = ContactResolver.resolve(context, recipient, prefs.getAllNotes(), limit = 3)
-        val best = matches.firstOrNull()
-            ?: return errorOutcome(req, "Contact '$recipient' not found in Contacts or Memory.")
-
-        val digits = best.whatsappDigits
+        if (message.isEmpty()) return errorOutcome(req, "Missing message.")
+        val name = req.arguments.optString(ARG_TO_NAME)
+        val digits = req.arguments.optString(ARG_TO_WHATSAPP)
         if (digits.length < 8) {
-            return errorOutcome(req, "Resolved contact '${best.name}' does not have a valid phone number (${best.rawNumber}).")
+            return errorOutcome(req, "The number of '$name' has no country code, and WhatsApp needs one. Ask the user for the full number.")
         }
 
         val encoded = URLEncoder.encode(message, "UTF-8")
@@ -1081,6 +1457,7 @@ class PhoneToolExecutor(
 
         val a11y = SkyPilotAccessibilityService.instance
         var sentTapped = false
+        var sentVerified = false
         var waErrorDialog: String? = null
         val waPackages = listOf("com.whatsapp", "com.whatsapp.w4b")
 
@@ -1100,9 +1477,8 @@ class PhoneToolExecutor(
                         waErrorDialog = errHit
                         break
                     }
-                    val sendNode = a11y.findNodeByResourceOrLabel("send", "إرسال", curPkg)
-                        ?: a11y.findNodeByResourceOrLabel("send", "Send", curPkg)
-                        ?: a11y.findNodeByResourceOrLabel("send", "Envoyer", curPkg)
+                    // By id only: a label search would also match a chat bubble that contains the word "send".
+                    val sendNode = a11y.findNodeByResourceOrLabel("send", null, curPkg)
                     if (sendNode != null) {
                         if (!autoTapSend) {
                             break
@@ -1113,12 +1489,22 @@ class PhoneToolExecutor(
                         if (prefs.aimReticleEnabled) {
                             val aimLabel = sendNode.text?.toString()?.takeIf { it.isNotBlank() } ?: "Send"
                             onPreTapAim(rect.centerX().toFloat(), rect.centerY().toFloat(), aimLabel)
-                            delay(130)
+                            delay(prefs.pointerTravelMs)
                         }
                         val tapped = sendNode.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) ||
                             a11y.tapPx(rect.centerX().toFloat(), rect.centerY().toFloat(), 60L)
-                        delay(450)
                         sentTapped = tapped
+                        // WhatsApp empties the message box once the message has left.
+                        for (attempt in 1..8) {
+                            if (!tapped) break
+                            delay(250)
+                            val entry = a11y.findNodeByResourceOrLabel("entry", null, curPkg) ?: continue
+                            val left = if (entry.isShowingHintText) "" else entry.text?.toString().orEmpty()
+                            if (!left.contains(message.take(12))) {
+                                sentVerified = true
+                                break
+                            }
+                        }
                         break
                     }
                 }
@@ -1131,31 +1517,33 @@ class PhoneToolExecutor(
         val snap = a11y?.extractSnapshot()
         val postJpeg = capturePostActionFrame(snap)
         if (snap != null) lastDeliveredSnap = snap
-        val success = waErrorDialog == null && (sentTapped || !autoTapSend)
+        val success = waErrorDialog == null && (sentVerified || !autoTapSend)
 
         onStepRecorded(
             MissionStepSummary(
                 toolName = "whatsapp_send",
-                arabicLabel = AppStrings.stepSummaryLabel("whatsapp_send", best.name, prefs.uiLanguage),
-                targetLabel = best.name,
-                argsJson = JSONObject().put("recipient", best.name).put("message_len", message.length).toString(),
-                verified = success
+                arabicLabel = AppStrings.stepSummaryLabel("whatsapp_send", name, prefs.uiLanguage),
+                targetLabel = name,
+                argsJson = JSONObject().put("recipient", name).put("message_len", message.length).toString(),
+                verified = sentVerified
             )
         )
 
         val result = JSONObject()
             .put("ok", success)
-            .put("verified", success)
-            .put("resolved_name", best.name)
-            .put("number", best.moroccanNormalized)
+            .put("verified", sentVerified)
+            .put("resolved_name", name)
+            .put("number", req.arguments.optString(ARG_TO_NUMBER))
             .put("send_tapped", sentTapped)
             .put("screenshot_attached", postJpeg != null)
             .apply {
                 if (waErrorDialog != null) put("error", "WhatsApp reported: $waErrorDialog")
-                else if (autoTapSend && !sentTapped) {
+                else if (sentTapped && !sentVerified) {
+                    put("error", "Send was tapped but the message still appears unsent. Check the screenshot; do not send it again blindly.")
+                } else if (autoTapSend && !sentTapped) {
                     put("error", "WhatsApp opened, but the Send button did not appear within 4.5s. Inspect the attached screenshot to tap Send or resolve the prompt.")
                 }
-                if (snap != null) put("screen_now", snap.toSummaryJson())
+                if (snap != null) put("screen_now", screenPayload(snap, diff = false))
             }
 
         return ToolCallOutcome(
@@ -1175,7 +1563,12 @@ class PhoneToolExecutor(
 
         var ok = false
         var note = ""
-        if (ShizukuBridge.isReady()) {
+        if (SystemSwitches.isOn(context, setting) == enabled) {
+            // Told outright: a model that did not know this once switched it off and on again.
+            ok = true
+            note = "It was already ${if (enabled) "on" else "off"}. Nothing had to be changed; do not touch it."
+        }
+        if (!ok && ShizukuBridge.isReady()) {
             val res = when (setting) {
                 "wifi" -> ShizukuBridge.execShell("svc wifi $enableWord")
                 "bluetooth" -> ShizukuBridge.execShell("svc bluetooth $enableWord")
@@ -1190,6 +1583,11 @@ class PhoneToolExecutor(
         }
 
         if (!ok) {
+            ok = SkyPilotAccessibilityService.instance?.let { SystemSwitches.flipInQuickSettings(context, it, setting, enabled) } == true
+            if (ok) note = "Switched in the quick settings panel and verified."
+        }
+
+        if (!ok) {
             val panelAction = when (setting) {
                 "wifi" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_WIFI_SETTINGS
                 "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
@@ -1201,8 +1599,7 @@ class PhoneToolExecutor(
             }
             context.startActivity(Intent(panelAction).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             delay(400)
-            note = "Opened Settings panel (Shizuku fallback)"
-            ok = true
+            note = "NOT changed yet: opened a settings page. Flip the switch there. If it is not on this page, use press_key quick_settings."
         }
 
         val stateLbl = when (AppStrings.resolveEffectiveCode(prefs.uiLanguage)) {
@@ -1217,7 +1614,7 @@ class PhoneToolExecutor(
                 verified = ok
             )
         )
-        return okOutcome(req, JSONObject().put("ok", ok).put("verified", ok).put("setting", setting).put("enabled", enabled).put("note", note))
+        return okOutcome(req, JSONObject().put("ok", true).put("verified", ok).put("setting", setting).put("requested_state", enabled).put("user_action_required", !ok).put("note", note))
     }
 
     private suspend fun handleNavigateTo(req: ToolCallRequest): ToolCallOutcome {
@@ -1266,7 +1663,7 @@ class PhoneToolExecutor(
                 .put("destination", dest)
                 .put("mode", mode)
                 .put("screenshot_attached", postJpeg != null)
-                .apply { if (snap != null) put("screen_now", snap.toSummaryJson()) },
+                .apply { if (snap != null) put("screen_now", screenPayload(snap, diff = false)) },
             postJpeg
         )
     }
@@ -1342,7 +1739,7 @@ class PhoneToolExecutor(
                 .put("app", app)
                 .put("package", targetPkg.orEmpty())
                 .put("screenshot_attached", postJpeg != null)
-                .apply { if (snap != null) put("screen_now", snap.toSummaryJson()) },
+                .apply { if (snap != null) put("screen_now", screenPayload(snap, diff = false)) },
             postJpeg
         )
     }
@@ -1404,7 +1801,7 @@ class PhoneToolExecutor(
                 verified = true
             )
         )
-        return okOutcome(req, JSONObject().put("ok", true).put("verified", true).put("inserted_directly", false).put("title", title))
+        return okOutcome(req, JSONObject().put("ok", true).put("verified", false).put("user_action_required", true).put("note", "Opened the calendar editor pre-filled. The event is not saved until Save is pressed.").put("title", title))
     }
 
     private fun resolveWritableCalendarId(): Long? {
@@ -1492,7 +1889,7 @@ class PhoneToolExecutor(
                 verified = true
             )
         )
-        return okOutcome(req, JSONObject().put("ok", true).put("verified", true).put("target_app", targetApp.ifBlank { "chooser" }))
+        return okOutcome(req, JSONObject().put("ok", true).put("verified", false).put("user_action_required", true).put("note", "Opened the share screen. Nothing is sent yet.").put("target_app", targetApp.ifBlank { "chooser" }))
     }
 
     private fun handleReadDocument(req: ToolCallRequest): ToolCallOutcome {
@@ -1515,6 +1912,9 @@ class PhoneToolExecutor(
             errorOutcome(req, summary)
         }
     }
+
+    /** Without CLEAR_TASK Android only brings back whichever settings page was open last. */
+    private fun settingsHome(): Intent = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
 
     private suspend fun handleOpenSettingsPage(req: ToolCallRequest): ToolCallOutcome {
         val page = req.arguments.optString("page", "main").lowercase()
@@ -1540,12 +1940,18 @@ class PhoneToolExecutor(
             "location" -> Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
             "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
             "developer" -> Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
-            else -> Intent(Settings.ACTION_SETTINGS)
+            else -> settingsHome()
         }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
         context.startActivity(intent)
-        delay(650)
-        val snap = SkyPilotAccessibilityService.instance?.extractSnapshot()
+        delay(300)
+        // Until SkyPilot's own window is gone the screen counts as private and the model would get nothing.
+        val a11y = SkyPilotAccessibilityService.instance
+        withTimeoutOrNull(2_500L) {
+            while (a11y?.refreshTrueForegroundPackage() == context.packageName) delay(100)
+        }
+        delay(350)
+        val snap = a11y?.extractSnapshot()
         val postJpeg = capturePostActionFrame(snap)
         if (snap != null) lastDeliveredSnap = snap
         onStepRecorded(
@@ -1562,7 +1968,7 @@ class PhoneToolExecutor(
                 .put("verified", true)
                 .put("page", page)
                 .put("screenshot_attached", postJpeg != null)
-                .apply { if (snap != null) put("screen_now", snap.toSummaryJson()) },
+                .apply { if (snap != null) put("screen_now", screenPayload(snap, diff = false)) },
             postJpeg
         )
     }
@@ -1573,6 +1979,13 @@ class PhoneToolExecutor(
         val key = req.arguments.optString("key").lowercase()
         val a11y = SkyPilotAccessibilityService.instance
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+        if (key == "enter") {
+            val focused = a11y?.extractSnapshot()?.elements?.firstOrNull { it.focused }
+            val denied = if (focused == null || focused.editable) enforceSubmitConfirmation(req, focused, a11y)
+            else enforceTapTargetConfirmation(req, focused.primaryLabel(), focused.viewId, a11y)
+            denied?.let { return it }
+        }
 
         val ok = when (key) {
             "volume_up" -> {
@@ -1605,7 +2018,7 @@ class PhoneToolExecutor(
         delay(280)
         val snap = a11y?.extractSnapshot()
         val postJpeg = capturePostActionFrame(snap)
-        val payload = snap?.toDiffJson(lastDeliveredSnap)
+        val payload = snap?.let { screenPayload(it) }
         if (snap != null) lastDeliveredSnap = snap
         onStepRecorded(
             MissionStepSummary(
@@ -1638,17 +2051,10 @@ class PhoneToolExecutor(
         val normalized = resolveAppQueryAlias(rawQuery)
 
         val pm = context.packageManager
-        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val allApps = pm.queryIntentActivities(launcherIntent, 0)
-            .map { ri ->
-                val pkg = ri.activityInfo.packageName
-                val lbl = ri.loadLabel(pm).toString().trim()
-                Triple(ri, pkg, lbl)
-            }
-            .distinctBy { it.second }
+        val allApps = InstalledApps.launchable(context)
 
         val ranked = allApps.mapNotNull { entry ->
-            val (_, pkg, lbl) = entry
+            val (pkg, lbl) = entry
             val pkgLower = pkg.lowercase()
             val lblNorm = UiTreeExtractor.normalizeSearchText(lbl)
             val score = when {
@@ -1661,22 +2067,22 @@ class PhoneToolExecutor(
             }
             if (score > 0) score to entry else null
         }.sortedWith(
-            compareByDescending<Pair<Int, Triple<android.content.pm.ResolveInfo, String, String>>> { it.first }
-                .thenBy { it.second.third.length }
+            compareByDescending<Pair<Int, InstalledApps.App>> { it.first }
+                .thenBy { it.second.label.length }
         )
 
         if (ranked.isEmpty()) {
-            val sample = allApps.map { it.third }.sorted().take(24)
+            val sample = allApps.map { it.label }.sorted().take(24)
             return errorOutcome(
                 req,
                 "App '$rawQuery' (resolved='$normalized') not found. Call list_apps or pick from installed apps: ${sample.joinToString(", ")}"
             )
         }
 
-        val (_, pkg, label) = ranked.first().second
+        val (pkg, label) = ranked.first().second
         val otherMatches = JSONArray()
         ranked.drop(1).take(4).forEach { (_, entry) ->
-            otherMatches.put(JSONObject().put("name", entry.third).put("package", entry.second))
+            otherMatches.put(JSONObject().put("name", entry.label).put("package", entry.packageName))
         }
 
         val a11y = SkyPilotAccessibilityService.instance
@@ -1695,7 +2101,8 @@ class PhoneToolExecutor(
                     .put("package", pkg)
                     .apply { if (otherMatches.length() > 0) put("other_matches", otherMatches) }
                     .put("screenshot_attached", postJpeg != null)
-                    .apply { if (snap != null) put("screen_now", snap.toSummaryJson()) },
+                    .putLeftoverInput(snap)
+                    .apply { if (snap != null) put("screen_now", screenPayload(snap, diff = false)) },
                 postJpeg
             )
         }
@@ -1740,22 +2147,20 @@ class PhoneToolExecutor(
                 .put("ok", launched)
                 .put("verified", launched && arrived)
                 .put("arrived_in_foreground", arrived)
+                .putLeftoverInput(snap)
                 .put("app_name", label)
                 .put("package", pkg)
                 .apply { if (otherMatches.length() > 0) put("other_matches", otherMatches) }
                 .put("screenshot_attached", postJpeg != null)
-                .apply { if (snap != null) put("screen_now", snap.toSummaryJson()) },
+                .apply { if (snap != null) put("screen_now", screenPayload(snap, diff = false)) },
             postJpeg
         )
     }
 
     private fun handleListApps(req: ToolCallRequest): ToolCallOutcome {
         val filter = req.arguments.optString("filter").trim().lowercase()
-        val pm = context.packageManager
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = pm.queryIntentActivities(intent, 0)
-            .map { it.loadLabel(pm).toString() to it.activityInfo.packageName }
-            .distinctBy { it.second }
+        val apps = InstalledApps.launchable(context)
+            .map { it.label to it.packageName }
             .filter { filter.isEmpty() || it.first.lowercase().contains(filter) || it.second.lowercase().contains(filter) }
             .sortedBy { it.first.lowercase() }
             .take(80)
@@ -1803,7 +2208,7 @@ class PhoneToolExecutor(
                 .put("verified", true)
                 .put("url", url)
                 .put("screenshot_attached", postJpeg != null)
-                .apply { if (snap != null) put("screen_now", snap.toSummaryJson()) },
+                .apply { if (snap != null) put("screen_now", screenPayload(snap, diff = false)) },
             postJpeg
         )
     }
@@ -1832,7 +2237,7 @@ class PhoneToolExecutor(
                 .put("screen_on", unlockManager.isScreenOn())
                 .put("locked", stillLocked)
                 .put("screenshot_attached", postJpeg != null)
-                .apply { if (snap != null) put("screen_now", snap.toSummaryJson()) },
+                .apply { if (snap != null) put("screen_now", screenPayload(snap, diff = false)) },
             postJpeg
         )
     }
@@ -1870,7 +2275,7 @@ class PhoneToolExecutor(
         )
     }
 
-    private fun handleDeviceControl(req: ToolCallRequest): ToolCallOutcome {
+    private suspend fun handleDeviceControl(req: ToolCallRequest): ToolCallOutcome {
         val action = req.arguments.optString("action").lowercase()
         val value = req.arguments.optString("value")
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -1922,7 +2327,9 @@ class PhoneToolExecutor(
                     val r = ShizukuBridge.execShell("settings put system screen_brightness $level")
                     okOutcome(req, JSONObject().put("ok", r.isSuccess).put("verified", r.isSuccess).put("brightness_percent", pct))
                 } else {
-                    errorOutcome(req, "Changing brightness directly requires Shizuku; otherwise swipe quick_settings.")
+                    val done = SkyPilotAccessibilityService.instance?.let { SystemSwitches.setBrightness(context, it, pct) } == true
+                    if (done) okOutcome(req, JSONObject().put("ok", true).put("verified", true).put("brightness_percent", pct))
+                    else errorOutcome(req, "The brightness could not be set directly. Use press_key quick_settings and drag the brightness slider.")
                 }
             }
             "open_wifi_settings" -> {
@@ -1934,7 +2341,7 @@ class PhoneToolExecutor(
                 okOutcome(req, JSONObject().put("ok", true))
             }
             "open_settings" -> {
-                context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                context.startActivity(settingsHome().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 okOutcome(req, JSONObject().put("ok", true))
             }
             else -> errorOutcome(req, "Unsupported device_control action: $action")
@@ -1942,17 +2349,8 @@ class PhoneToolExecutor(
     }
 
     private fun handleMakeCall(req: ToolCallRequest): ToolCallOutcome {
-        val raw = req.arguments.optString("target").trim()
-        if (raw.isEmpty()) return errorOutcome(req, "Missing call target.")
-
-        var number = raw
-        var resolvedName = raw
-        if (!raw.any { it.isDigit() }) {
-            val best = ContactResolver.resolve(context, raw, prefs.getAllNotes(), limit = 1).firstOrNull()
-                ?: return errorOutcome(req, "Contact '$raw' not found.")
-            number = best.moroccanNormalized
-            resolvedName = best.name
-        }
+        val number = req.arguments.optString(ARG_TO_NUMBER)
+        val resolvedName = req.arguments.optString(ARG_TO_NAME)
 
         if (!validPhoneNumberRegex.matches(number.trim())) {
             return errorOutcome(req, "Blocked non-standard phone number or USSD/MMI code ($number).")
@@ -1971,42 +2369,41 @@ class PhoneToolExecutor(
                 verified = true
             )
         )
-        return okOutcome(req, JSONObject().put("ok", true).put("verified", true).put("name", resolvedName).put("number", number).put("direct_call", hasCallPerm))
+        return okOutcome(req, JSONObject().put("ok", true).put("verified", hasCallPerm).put("name", resolvedName).put("number", number).put("direct_call", hasCallPerm)
+            .apply { if (!hasCallPerm) put("user_action_required", true).put("note", "Opened the dialer. The user has to press Call.") })
     }
 
     private fun handleSendSms(req: ToolCallRequest): ToolCallOutcome {
-        val rawRecipient = req.arguments.optString("number").trim()
         val message = req.arguments.optString("message").trim()
-        val direct = req.arguments.optBoolean("direct_send", false)
-        if (rawRecipient.isEmpty() || message.isEmpty()) return errorOutcome(req, "Missing number or message.")
+        if (message.isEmpty()) return errorOutcome(req, "Missing message.")
+        val number = req.arguments.optString(ARG_TO_NUMBER)
+        val name = req.arguments.optString(ARG_TO_NAME)
+        val direct = req.arguments.optBoolean("direct_send", false) &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
 
-        val number = if (rawRecipient.any { it.isDigit() }) {
-            ContactResolver.normalizeMoroccanPhone(rawRecipient).first
+        if (direct) {
+            @Suppress("DEPRECATION") // The replacement does not exist before Android 12.
+            val sms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) context.getSystemService(SmsManager::class.java)
+            else SmsManager.getDefault()
+            // Longer than one SMS is lost unless it is split.
+            sms.sendMultipartTextMessage(number, null, sms.divideMessage(message), null, null)
         } else {
-            ContactResolver.resolve(context, rawRecipient, prefs.getAllNotes(), limit = 1).firstOrNull()?.moroccanNormalized
-                ?: return errorOutcome(req, "Contact '$rawRecipient' not found.")
+            context.startActivity(
+                Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(number)}"))
+                    .putExtra("sms_body", message)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
         }
-
-        val hasSms = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
         onStepRecorded(
             MissionStepSummary(
                 "send_sms",
-                AppStrings.stepSummaryLabel("send_sms", number, prefs.uiLanguage),
-                verified = true
+                AppStrings.stepSummaryLabel("send_sms", name, prefs.uiLanguage),
+                verified = direct
             )
         )
-        return if (direct && hasSms) {
-            val sms = context.getSystemService(SmsManager::class.java)
-            sms.sendTextMessage(number, null, message, null, null)
-            okOutcome(req, JSONObject().put("ok", true).put("verified", true).put("sent_directly", true).put("to", number))
-        } else {
-            val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$number")).apply {
-                putExtra("sms_body", message)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            okOutcome(req, JSONObject().put("ok", true).put("verified", true).put("sent_directly", false).put("note", "Opened SMS composer pre-filled."))
-        }
+        val json = JSONObject().put("ok", true).put("verified", direct).put("sent_directly", direct).put("to", "$name ($number)")
+        if (!direct) json.put("user_action_required", true).put("note", "Opened the SMS app pre-filled. Nothing is sent until Send is pressed.")
+        return okOutcome(req, json)
     }
 
     private fun handleSetAlarm(req: ToolCallRequest): ToolCallOutcome {
@@ -2127,7 +2524,7 @@ class PhoneToolExecutor(
         delay((sec * 1000).toLong())
         val snap = SkyPilotAccessibilityService.instance?.extractSnapshot()
         val postJpeg = capturePostActionFrame(snap)
-        val payload = snap?.toDiffJson(lastDeliveredSnap)
+        val payload = snap?.let { screenPayload(it) }
         if (snap != null) lastDeliveredSnap = snap
         return okVisualOutcome(
             req,
@@ -2188,7 +2585,14 @@ class PhoneToolExecutor(
     private data class Quad(val a: Int, val b: Int, val c: Int, val d: Int)
 
     companion object {
+        private const val OWN_SCREEN_NOTE = "This is SkyPilot's own screen, not the app the user asked about: you left that app, " +
+            "probably with one 'back' too many. Its content stays hidden. Open the app or page where the task has to end."
         private const val TAG = "PhoneToolExecutor"
+        private const val MIN_SWIPE_DP = 24
+        private val SHIZUKU_ONLY_TOOLS = setOf("run_shell", "force_stop_app")
+        private const val ARG_TO_NAME = "_to_name"
+        private const val ARG_TO_NUMBER = "_to_number"
+        private const val ARG_TO_WHATSAPP = "_to_whatsapp"
 
         private val appPrefixRegex = Regex("^(تطبيق|برنامج|لعبه|لعبة|ابليكاسيون|app|application|game)\\s+", RegexOption.IGNORE_CASE)
 

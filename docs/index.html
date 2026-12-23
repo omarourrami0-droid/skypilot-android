@@ -1,404 +1,230 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>SkyPilot v3.5 — Open-Source Android AI Phone Pilot</title>
-  <meta name="description" content="100% native on-device AI phone pilot for Android. Real-time voice & vision via Gemini Live, OpenAI Realtime, Claude, OpenRouter, or local Ollama — hardened in code." />
-  <meta property="og:title" content="SkyPilot v3.5 — Open-Source Android AI Phone Pilot" />
-  <meta property="og:description" content="100% native on-device voice & vision control for Android. 39 verified OS tools, 0ms local router, universal lock screen unlock, and code-enforced security." />
-  <meta property="og:type" content="website" />
-  <meta property="og:url" content="https://omarourrami0-droid.github.io/skypilot-android/" />
-  <meta property="og:image" content="https://omarourrami0-droid.github.io/skypilot-android/og-image.png" />
-  <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="SkyPilot v3.5 — Open-Source Android AI Phone Pilot" />
-  <meta name="twitter:description" content="100% native Android AI agent. Gemini Live, OpenAI Realtime, Claude, Local Ollama. MIT Licensed." />
-  <meta name="twitter:image" content="https://omarourrami0-droid.github.io/skypilot-android/og-image.png" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@1&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <style>
-    :root {
-      --canvas: #0D1317;
-      --s1: #141B20;
-      --s2: #1A2329;
-      --s3: #222D34;
-      --hairline: #24303A;
-      --ink: #ECF2F5;
-      --muted: #9DAEB9;
-      --sky: #7CC7EC;
-      --emerald: #5FD49A;
-      --lime: #C6F135;
-      --amber: #F2B65A;
-      --red: #FF6B5E;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    html { scroll-behavior: smooth; }
-    body {
-      background: var(--canvas);
-      color: var(--ink);
-      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-      line-height: 1.6;
-      -webkit-font-smoothing: antialiased;
-    }
-    a { color: inherit; text-decoration: none; }
-    .container { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>SkyPilot: talk to your Android phone and it does the tapping</title>
+<meta name="description" content="Free, open-source Android app. You talk, it looks at your screen and works in your real apps. No PC, no root, no account. A free Gemini key is enough to start." />
+<meta name="theme-color" content="#D9F63F" />
+<meta property="og:title" content="You talk. Your phone does the tapping." />
+<meta property="og:description" content="SkyPilot is a free, open-source Android app that works in your real apps. No PC, no root, no account." />
+<meta property="og:type" content="website" />
+<meta property="og:url" content="https://omarourrami0-droid.github.io/skypilot-android/" />
+<meta property="og:image" content="https://omarourrami0-droid.github.io/skypilot-android/og-image.png" />
+<meta name="twitter:card" content="summary_large_image" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='20 5 150 180'%3E%3Cpath d='M50 26V146L79 119L99 164L125 152L105 108L144 105Z' fill='%23fff' stroke='%2314181A' stroke-width='14' stroke-linejoin='round'/%3E%3Cpath d='M91 141L99 164L125 152L115 130Z' fill='%23FF6A1A'/%3E%3C/svg%3E" />
+<link rel="preload" href="font/readex-pro.woff2" as="font" type="font/woff2" crossorigin />
+<style>
+@font-face { font-family: "Readex Pro"; src: url(font/readex-pro.woff2) format("woff2"); font-weight: 160 700; font-display: swap; }
+:root { --lime: #D9F63F; --ink: #14181A; --paper: #F3F5EE; --orange: #FF6A1A; --mute: #56605E; --edge: clamp(20px, 5vw, 84px); }
+* { box-sizing: border-box; margin: 0; }
+html { scroll-behavior: smooth; }
+body { font: 400 1.0625rem/1.6 "Readex Pro", system-ui, sans-serif; color: var(--ink); background: var(--paper); -webkit-font-smoothing: antialiased; }
+a { color: inherit; }
+h1, h2 { font-weight: 700; letter-spacing: -0.04em; line-height: 1.02; text-wrap: balance; }
+h1 { font-size: clamp(3rem, 8.4vw, 6rem); }
+h2 { font-size: clamp(2.2rem, 5.2vw, 4.2rem); }
+h3 { font-size: 1.35rem; font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; }
+p { max-width: 62ch; text-wrap: pretty; }
+section, header, footer { padding: clamp(56px, 9vw, 128px) var(--edge); }
+:focus-visible { outline: 4px solid var(--orange); outline-offset: 4px; border-radius: 12px; }
 
-    /* Nav */
-    nav {
-      position: sticky; top: 0; z-index: 40;
-      background: rgba(13, 19, 23, 0.86);
-      backdrop-filter: blur(12px);
-      border-bottom: 1px solid var(--hairline);
-    }
-    .nav-inner {
-      height: 68px; display: flex; align-items: center; justify-content: space-between;
-    }
-    .brand { display: flex; align-items: center; gap: 12px; font-weight: 800; font-size: 19px; letter-spacing: -0.03em; }
-    .orb-sm {
-      width: 26px; height: 26px; border-radius: 50%;
-      background: radial-gradient(circle at 33% 28%, #BAE6FD 0%, #38BDF8 45%, #0C4A6E 90%);
-      box-shadow: 0 0 18px rgba(56,189,248,0.45);
-    }
-    .nav-links { display: flex; align-items: center; gap: 26px; font-size: 14.5px; color: var(--muted); font-weight: 500; }
-    .nav-links a:hover { color: var(--ink); }
-    .nav-cta {
-      padding: 9px 18px; border-radius: 999px; background: var(--ink); color: var(--canvas);
-      font-weight: 700; font-size: 13.5px; transition: transform 160ms ease, opacity 160ms ease;
-    }
-    .nav-cta:hover { transform: translateY(-1px); opacity: 0.92; }
+header { position: relative; min-height: min(100svh, 860px); background: var(--lime); padding-top: 28px; display: flex; flex-direction: column; overflow: hidden; }
+nav { display: flex; align-items: center; gap: 28px; font-weight: 500; }
+nav b { font-size: 1.3rem; letter-spacing: -0.03em; margin-right: auto; }
+nav a { text-decoration: none; padding: 10px 0; }
+nav a:hover { text-decoration: underline; text-underline-offset: 6px; text-decoration-thickness: 2px; }
+.hero { flex: 1; display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: center; gap: 24px; }
+.hero p { font-size: clamp(1.1rem, 1.7vw, 1.35rem); margin: 28px 0 36px; max-width: 34em; }
+.row { display: flex; flex-wrap: wrap; gap: 14px; }
+.btn { display: inline-flex; align-items: center; min-height: 60px; padding: 0 32px; border-radius: 30px; font-weight: 600; font-size: 1.1rem; text-decoration: none; background: var(--ink); color: var(--lime); transition: background-color .18s, color .18s; }
+.btn:hover { background: var(--orange); color: var(--ink); }
+.btn.quiet { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 3px var(--ink); }
+.btn.quiet:hover { background: var(--ink); color: var(--lime); }
+.small { font-size: .95rem; margin-top: 22px; }
+#pointer { width: min(100%, 430px); justify-self: center; overflow: visible; }
+#pointer .body { transform-origin: 92px 92px; transition: transform .45s cubic-bezier(.16, 1, .3, 1); }
+#pointer .eye { transition: transform .12s linear; }
 
-    /* Hero */
-    .hero { padding: 84px 0 64px; text-align: center; position: relative; overflow: hidden; }
-    .hero-orb {
-      width: 92px; height: 92px; border-radius: 50%; margin: 0 auto 28px;
-      background: radial-gradient(circle at 33% 28%, #BAE6FD 0%, #38BDF8 42%, #0C4A6E 86%, #02060A 100%);
-      box-shadow: 0 0 64px rgba(56,189,248,0.38), inset -10px -12px 22px rgba(0,0,0,0.55), inset 8px 8px 16px rgba(255,255,255,0.5);
-      animation: breathe 4.8s ease-in-out infinite;
-    }
-    @keyframes breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.045); } }
-    @media (prefers-reduced-motion: reduce) { .hero-orb { animation: none; } }
+.film { background: var(--ink); color: var(--paper); }
+.film h2 { color: var(--lime); margin-bottom: 40px; }
+video { width: 100%; aspect-ratio: 16 / 9; border-radius: 28px; display: block; background: #000; }
 
-    .eyebrow {
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 6px 14px; border-radius: 999px; background: var(--s1);
-      font-family: 'JetBrains Mono', monospace; font-size: 12.5px; font-weight: 700;
-      letter-spacing: 0.06em; color: var(--emerald); margin-bottom: 22px;
-    }
-    h1 {
-      font-size: clamp(44px, 6.2vw, 76px); font-weight: 800; letter-spacing: -0.045em; line-height: 1.04;
-      max-width: 900px; margin: 0 auto 22px;
-    }
-    h1 em {
-      font-family: 'Instrument Serif', serif; font-style: italic; font-weight: 400;
-      font-size: 1.1em; color: var(--sky);
-    }
-    .hero-sub {
-      font-size: 19px; color: var(--muted); max-width: 680px; margin: 0 auto 36px;
-    }
-    .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; margin-bottom: 22px; }
-    .btn-primary {
-      display: inline-flex; align-items: center; gap: 10px;
-      padding: 15px 28px; border-radius: 999px; background: var(--lime); color: #070B0E;
-      font-weight: 800; font-size: 15.5px; transition: transform 160ms ease;
-    }
-    .btn-primary:hover { transform: translateY(-2px); }
-    .btn-secondary {
-      display: inline-flex; align-items: center; gap: 10px;
-      padding: 15px 26px; border-radius: 999px; background: var(--s2); color: var(--ink);
-      font-weight: 700; font-size: 15.5px; transition: background 160ms ease;
-    }
-    .btn-secondary:hover { background: var(--s3); }
-    .meta-strip {
-      font-family: 'JetBrains Mono', monospace; font-size: 13px; color: var(--muted);
-    }
-    .meta-strip code { color: var(--emerald); }
+.say { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(32px, 6vw, 96px); align-items: start; }
+.say ul { list-style: none; padding: 0; display: grid; gap: 14px; justify-items: start; }
+.say li { background: var(--ink); color: var(--lime); border-radius: 34px 34px 34px 8px; padding: 18px 28px; font-size: clamp(1.1rem, 2vw, 1.45rem); font-weight: 500; line-height: 1.35; }
+.say li:nth-child(even) { justify-self: end; border-radius: 34px 34px 8px 34px; background: #fff; color: var(--ink); }
+.say h2 + p { margin-top: 24px; }
 
-    /* Theater Video Section */
-    .theater { padding: 24px 0 80px; }
-    .video-tabs { display: flex; justify-content: center; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; }
-    .vtab {
-      cursor: pointer; border: none; padding: 11px 22px; border-radius: 999px;
-      background: var(--s1); color: var(--muted); font-family: inherit; font-weight: 700; font-size: 14px;
-      transition: background 160ms ease, color 160ms ease;
-    }
-    .vtab.active { background: var(--ink); color: var(--canvas); }
-    .video-frame {
-      border-radius: 22px; overflow: hidden; background: #05080B;
-      box-shadow: 0 32px 90px rgba(0,0,0,0.6); border: 1px solid var(--hairline);
-    }
-    video { width: 100%; display: block; aspect-ratio: 16 / 9; background: #05080B; }
+.end { background: var(--orange); }
+.track { position: relative; height: 150px; margin: 48px 0 40px; }
+.track i { position: absolute; left: 0; bottom: 24px; height: 14px; border-radius: 7px; background: var(--ink); width: calc(100% - 90px); }
+.track b { position: absolute; right: 30px; bottom: 0; width: 18px; height: 150px; border-radius: 9px; background: #fff; }
+.track svg { position: absolute; bottom: 26px; width: 118px; right: 74px; overflow: visible; }
+.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(24px, 4vw, 56px); }
+.three p { margin-top: 8px; }
 
-    /* Sections */
-    section.block { padding: 72px 0; border-top: 1px solid var(--hairline); }
-    .section-head { margin-bottom: 40px; max-width: 680px; }
-    .section-kicker {
-      font-family: 'JetBrains Mono', monospace; font-size: 12.5px; font-weight: 700;
-      letter-spacing: 0.1em; color: var(--sky); text-transform: uppercase; margin-bottom: 10px;
-    }
-    h2 { font-size: clamp(30px, 4vw, 44px); font-weight: 800; letter-spacing: -0.035em; line-height: 1.12; }
-    h2 em { font-family: 'Instrument Serif', serif; font-style: italic; font-weight: 400; color: var(--emerald); font-size: 1.12em; }
+pre { background: var(--ink); color: var(--lime); border-radius: 28px; padding: 30px; overflow-x: auto; font: 400 .95rem/1.7 ui-monospace, Consolas, monospace; }
 
-    .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; }
-    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
-    .card {
-      padding: 28px; border-radius: 20px; background: var(--s1);
-    }
-    .card-tag {
-      display: inline-block; padding: 4px 10px; border-radius: 8px;
-      background: var(--s2); color: var(--lime); font-family: 'JetBrains Mono', monospace;
-      font-size: 12px; font-weight: 700; margin-bottom: 14px;
-    }
-    .card h3 { font-size: 20px; font-weight: 800; letter-spacing: -0.02em; margin-bottom: 8px; }
-    .card p { font-size: 15px; color: var(--muted); }
+dl { display: grid; margin-top: 48px; }
+dl > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 32px; padding: 26px 0; border-top: 2px solid #D5DACD; }
+dt { font-weight: 600; font-size: 1.3rem; letter-spacing: -0.02em; line-height: 1.3; }
 
-    /* Comparison Table */
-    .table-wrap { overflow-x: auto; border-radius: 18px; background: var(--s1); }
-    table { width: 100%; border-collapse: collapse; min-width: 680px; font-size: 14.5px; }
-    th, td { padding: 16px 18px; text-align: left; border-bottom: 1px solid var(--hairline); }
-    th { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-family: 'JetBrains Mono', monospace; }
-    td:nth-child(2) { color: var(--emerald); font-weight: 700; }
-    tr:last-child td { border-bottom: none; }
+.models { background: var(--lime); }
+.models ul { list-style: none; padding: 0; margin-top: 36px; }
+.models li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 26px; font-size: clamp(2.1rem, 6vw, 4.6rem); font-weight: 700; letter-spacing: -0.045em; line-height: 1.16; }
+.models span { font-size: 1.1rem; font-weight: 400; letter-spacing: 0; }
 
-    /* Checksum box */
-    .sha-box {
-      margin-top: 24px; padding: 18px 22px; border-radius: 16px; background: var(--s1);
-      font-family: 'JetBrains Mono', monospace; font-size: 13px; color: var(--muted);
-      overflow-x: auto;
-    }
-    .sha-box strong { color: var(--ink); }
+ol { list-style: none; padding: 0; margin: 48px 0; counter-reset: s; display: grid; gap: 34px; }
+ol li { counter-increment: s; display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 24px; }
+ol li::before { content: counter(s); width: 64px; height: 64px; border-radius: 32px; background: var(--ink); color: var(--lime); display: grid; place-items: center; font-weight: 600; font-size: 1.6rem; }
+ol p { margin-top: 6px; color: var(--mute); }
+details { border-top: 2px solid #D5DACD; padding: 20px 0; }
+summary { cursor: pointer; font-weight: 600; font-size: 1.15rem; min-height: 32px; }
+details p { margin-top: 12px; }
 
-    footer {
-      padding: 48px 0; border-top: 1px solid var(--hairline);
-      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px;
-      font-size: 14px; color: var(--muted);
-    }
-    footer a:hover { color: var(--ink); }
-
-    @media (max-width: 820px) {
-      .grid-2, .grid-3 { grid-template-columns: 1fr; }
-      .nav-links { display: none; }
-      .hero { padding: 56px 0 40px; }
-    }
-  </style>
+footer { background: var(--ink); color: var(--paper); display: flex; flex-wrap: wrap; gap: 16px 36px; padding-block: 48px; }
+footer span { margin-right: auto; }
+@media (max-width: 820px) {
+  .hero, .say, .three, dl > div { grid-template-columns: minmax(0, 1fr); }
+  dl > div { gap: 8px; }
+  nav a:not(.keep) { display: none; }
+  .hero { align-content: center; padding-top: 40px; }
+  #pointer { width: 210px; justify-self: end; order: -1; margin-bottom: -20px; }
+  .btn { width: 100%; justify-content: center; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } #pointer .body, .btn { transition: none; } }
+</style>
 </head>
 <body>
-  <nav>
-    <div class="container nav-inner">
-      <a class="brand" href="#">
-        <span class="orb-sm"></span>
-        <span>SkyPilot <span style="color:var(--lime);font-family:'JetBrains Mono',monospace;font-size:13px;">v3.5</span></span>
-      </a>
-      <div class="nav-links">
-        <a href="#videos">Demos</a>
-        <a href="#features">Architecture</a>
-        <a href="#security">Security</a>
-        <a href="#compare">Compare</a>
-        <a href="https://github.com/omarourrami0-droid/skypilot-android/blob/main/SECURITY.md">Threat Model</a>
-      </div>
-      <a class="nav-cta" href="https://github.com/omarourrami0-droid/skypilot-android">Star on GitHub</a>
-    </div>
+<header>
+  <nav aria-label="Main">
+    <b>SkyPilot</b>
+    <a href="#film">Film</a><a href="#safety">Safety</a><a href="#developers">Developers</a><a href="#install">Install</a>
+    <a class="keep" href="https://github.com/omarourrami0-droid/skypilot-android">GitHub</a>
   </nav>
-
-  <main>
-    <section class="hero">
-      <div class="container">
-        <div class="hero-orb" aria-hidden="true"></div>
-        <div class="eyebrow">OPEN-SOURCE ANDROID AI AGENT · MIT LICENSE · ZERO TELEMETRY</div>
-        <h1>Control your Android phone — <em>touchless,</em> hardened in code.</h1>
-        <p class="hero-sub">
-          SkyPilot runs 100% natively on Android with zero PC tethering and zero relay servers.
-          Plug in Gemini Live, OpenAI Realtime, Claude Vision, OpenRouter, or your own local Ollama server.
-        </p>
-        <div class="cta-row">
-          <a class="btn-primary" href="https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SkyPilot-v3.5.0-android.apk">
-            Download APK v3.5.0
-          </a>
-          <a class="btn-secondary" href="https://github.com/omarourrami0-droid/skypilot-android">
-            View Source on GitHub
-          </a>
-          <a class="btn-secondary" href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/omarourrami0-droid/skypilot-android">
-            Get on Obtainium
-          </a>
-          <a class="btn-secondary" href="https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SHA256SUMS.txt">
-            SHA-256 Checksums
-          </a>
-        </div>
-        <div class="meta-strip">
-          Android 11–15+ &nbsp;·&nbsp; <code>56/56</code> Security Tests Passing &nbsp;·&nbsp; <code>0</code> CodeQL Alerts &nbsp;·&nbsp; <code>39</code> Verified Tools
-        </div>
+  <div class="hero">
+    <div>
+      <h1>You talk. Your phone does the tapping.</h1>
+      <p>SkyPilot looks at your screen and works inside the apps you already have. No PC, no root, no account. A free Gemini key is enough to start.</p>
+      <div class="row">
+        <a class="btn" href="https://github.com/omarourrami0-droid/skypilot-android/releases/latest">Download the app</a>
+        <a class="btn quiet" href="https://github.com/omarourrami0-droid/skypilot-android">Read the code</a>
       </div>
-    </section>
-
-    <section class="theater" id="videos">
-      <div class="container">
-        <div class="video-tabs" role="tablist">
-          <button class="vtab active" type="button" onclick="switchVideo('short', this)">26s Launch Film (HD)</button>
-          <button class="vtab" type="button" onclick="switchVideo('long', this)">1m51s Narrated Walkthrough</button>
-        </div>
-        <div class="video-frame">
-          <video id="player" controls playsinline preload="metadata" poster="og-image.png">
-            <source id="player-src" src="https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SkyPilot-v3.5-Launch-Film.mp4" type="video/mp4" />
-          </video>
-        </div>
-      </div>
-    </section>
-
-    <section class="block" id="features">
-      <div class="container">
-        <div class="section-head">
-          <div class="section-kicker">Architecture</div>
-          <h2>Built for real daily use — <em>fast, local,</em> and multi-provider.</h2>
-        </div>
-        <div class="grid-3">
-          <div class="card">
-            <span class="card-tag">MULTI-PROVIDER</span>
-            <h3>Any AI Engine (BYOK)</h3>
-            <p>Switch in one tap between Gemini Live duplex voice, OpenAI Realtime WebSocket, Claude Vision, OpenRouter, or local Ollama/vLLM on LAN.</p>
-          </div>
-          <div class="card">
-            <span class="card-tag">0ms LOCAL</span>
-            <h3>Instant Router &amp; Stop-Word</h3>
-            <p>Flashlight, Wi-Fi, volume, navigation, and spoken emergency stop execute locally in zero milliseconds without waiting on cloud round-trips.</p>
-          </div>
-          <div class="card">
-            <span class="card-tag">39 TOOLS</span>
-            <h3>Set-of-Marks + Shizuku</h3>
-            <p>Works out of the box via Accessibility on Android 11–15+, with optional Shizuku for sub-25ms InputManagerGlobal taps and post-action diff verification.</p>
-          </div>
-          <div class="card">
-            <span class="card-tag">LOCK SCREEN</span>
-            <h3>Universal Local Unlock</h3>
-            <p>Supports Swipe, 4–16 digit PIN, Password, and interactive 3×3 Pattern lock — biometric-gated with hardware KeyEvent injection and a 2-fail lockout fuse.</p>
-          </div>
-          <div class="card">
-            <span class="card-tag">70+ LANGUAGES</span>
-            <h3>Dynamic Language Sync</h3>
-            <p>Automatically adapts to the exact language you speak mid-conversation while syncing system instructions with your chosen UI language.</p>
-          </div>
-          <div class="card">
-            <span class="card-tag">CROSS-OEM</span>
-            <h3>OEM Compatibility Doctor</h3>
-            <p>Built-in 1-tap deep links and setup guidance for Samsung OneUI, Xiaomi HyperOS, OPPO/OnePlus, Vivo, Huawei/Honor, and Google Pixel.</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="block" id="security">
-      <div class="container">
-        <div class="section-head">
-          <div class="section-kicker">Security Fortress</div>
-          <h2>Enforced in <em>code,</em> never trusted to prompts alone.</h2>
-        </div>
-        <div class="grid-2">
-          <div class="card">
-            <span class="card-tag">LAYER 01 · TAINT TRACKING</span>
-            <h3>Prompt-Injection Defense</h3>
-            <p>Reading notifications, browsers, clipboard, or shared PDFs taints the session so outbound actions always require explicit human approval.</p>
-          </div>
-          <div class="card">
-            <span class="card-tag">LAYER 02 · HOMOGLYPH FLOOR</span>
-            <h3>Spoofed Button Protection</h3>
-            <p>NFKC normalization, invisible-character stripping, and Cyrillic/Greek confusable folding block fake payment and send buttons.</p>
-          </div>
-          <div class="card">
-            <span class="card-tag">LAYER 03 · PRIVACY SHIELD</span>
-            <h3>Multi-Window Redaction</h3>
-            <p>Suppresses screenshots, text reads, and notifications whenever banking, crypto, 2FA, password managers, or SkyPilot appear in any visible window.</p>
-          </div>
-          <div class="card">
-            <span class="card-tag">LAYER 04 · HARDWARE VAULT</span>
-            <h3>StrongBox TEE + 1.0s Hold</h3>
-            <p>Isolated AES-256-GCM Keystore keys, allowBackup=false, FLAG_SECURE, and a 1-second physical hold with anti-tapjacking touch filtering.</p>
-          </div>
-        </div>
-        <div class="sha-box">
-          <strong>Verify APK SHA-256 (v3.5.0 · 4.3 MB Signed Release):</strong><br />
-          0a4a26919fc9a7a281fe6812cc3f1301adbdb06ced2ec1befeacf9b990a80ce1 &nbsp;SkyPilot-v3.5.0-android.apk
-        </div>
-      </div>
-    </section>
-
-    <section class="block" id="compare">
-      <div class="container">
-        <div class="section-head">
-          <div class="section-kicker">Comparison</div>
-          <h2>Why SkyPilot stands apart.</h2>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Capability</th>
-                <th>SkyPilot v3.5</th>
-                <th>Closed Waitlist Agents</th>
-                <th>PC-Tethered ADB Agents</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>100% Native Android (No PC)</td>
-                <td>Yes (Standalone APK)</td>
-                <td>Closed / Waitlist</td>
-                <td>No (Requires PC + ADB)</td>
-              </tr>
-              <tr>
-                <td>AI Engine Choice</td>
-                <td>Gemini · OpenAI · Claude · OpenRouter · Local Ollama</td>
-                <td>Single Vendor Lock-In</td>
-                <td>Limited REST</td>
-              </tr>
-              <tr>
-                <td>Real-Time Voice + Vision</td>
-                <td>Bidirectional WebSocket Duplex</td>
-                <td>Cloud Only</td>
-                <td>Text / Turn-Based</td>
-              </tr>
-              <tr>
-                <td>Code-Enforced Security</td>
-                <td>StrongBox · Taint · Homoglyph · Privacy Shield</td>
-                <td>Opaque / Closed</td>
-                <td>Basic / None</td>
-              </tr>
-              <tr>
-                <td>License &amp; Telemetry</td>
-                <td>MIT Open Source · Zero Telemetry</td>
-                <td>Proprietary</td>
-                <td>Varies</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <div class="container">
-    <footer>
-      <span>SkyPilot v3.5 — Released under the MIT License.</span>
-      <div style="display:flex;gap:20px;">
-        <a href="https://github.com/omarourrami0-droid/skypilot-android">GitHub Repository</a>
-        <a href="https://github.com/omarourrami0-droid/skypilot-android/releases">Releases</a>
-        <a href="https://github.com/omarourrami0-droid/skypilot-android/blob/main/SECURITY.md">Security</a>
-        <a href="https://github.com/omarourrami0-droid/skypilot-android/blob/main/PRIVACY.md">Privacy</a>
-      </div>
-    </footer>
+      <p class="small">Free and open source (MIT). Android 11 or newer.</p>
+    </div>
+    <svg id="pointer" viewBox="20 0 150 185" aria-hidden="true">
+      <g class="body" stroke-linejoin="round">
+        <path d="M50 26V146L79 119L99 164L125 152L105 108L144 105Z" fill="#14181A" stroke="#14181A" stroke-width="30" />
+        <path d="M50 26V146L79 119L99 164L125 152L105 108L144 105Z" fill="#fff" stroke="#fff" stroke-width="14" />
+        <path d="M91 141L99 164L125 152L115 130Z" fill="#FF6A1A" stroke="#FF6A1A" stroke-width="14" />
+        <g class="eye" fill="#14181A"><rect x="62" y="76" width="12" height="20" rx="6" /><rect x="87" y="76" width="12" height="20" rx="6" /></g>
+      </g>
+    </svg>
   </div>
+</header>
 
-  <script>
-    const VIDEOS = {
-      short: "https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SkyPilot-v3.5-Launch-Film.mp4",
-      long: "https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SkyPilot-v3.5-Explainer-Full.mp4"
-    };
-    function switchVideo(key, btn) {
-      document.querySelectorAll('.vtab').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      const v = document.getElementById('player');
-      const s = document.getElementById('player-src');
-      s.src = VIDEOS[key];
-      v.load();
-    }
-  </script>
+<main>
+<section class="film" id="film">
+  <h2>Everything in 84 seconds</h2>
+  <video controls playsinline preload="none" poster="film-poster.jpg" src="https://github.com/omarourrami0-droid/skypilot-android/releases/latest/download/SkyPilot-film.mp4"></video>
+</section>
+
+<section class="say">
+  <div>
+    <h2>Say it the way you would say it to a friend</h2>
+    <p>It opens the real app, finds the place and types exactly your words. Ask it to repeat something, and it does: at a time, or when a notification arrives.</p>
+  </div>
+  <ul>
+    <li>Tell Mina I'm ten minutes late</li>
+    <li>Find that song on YouTube and play it</li>
+    <li>Every weekday at eight, read me my notifications</li>
+    <li>Where do I change the font size? Show me</li>
+  </ul>
+</section>
+
+<section class="end">
+  <h2>It finishes. Then it stops.</h2>
+  <div class="track" aria-hidden="true"><i></i><b></b>
+    <svg viewBox="20 5 130 175"><g stroke-linejoin="round"><path d="M50 26V146L79 119L99 164L125 152L105 108L144 105Z" fill="#14181A" stroke="#14181A" stroke-width="30"/><path d="M50 26V146L79 119L99 164L125 152L105 108L144 105Z" fill="#fff" stroke="#fff" stroke-width="14"/><path d="M91 141L99 164L125 152L115 130Z" fill="#FF6A1A" stroke="#FF6A1A" stroke-width="14"/><path d="M60 90q8 -14 16 0M85 90q8 -14 16 0" fill="none" stroke="#14181A" stroke-width="5.500" stroke-linecap="round"/></g></svg>
+  </div>
+  <div class="three">
+    <div><h3>Not halfway</h3><p>If the model pauses early, the task goes back to it with a fresh look at the screen.</p></div>
+    <div><h3>Checked</h3><p>With a Gemini key, a second model compares the final screen with what you asked.</p></div>
+    <div><h3>Hands off</h3><p>After that it may only look at your phone, until you ask for something new.</p></div>
+  </div>
+</section>
+
+<section id="safety">
+  <h2>What you should know about safety</h2>
+  <dl>
+    <div><dt>It has strong access</dt><dd>SkyPilot uses Android's Accessibility permission. It can read the screen and press buttons. That is why the code is open.</dd></div>
+    <div><dt>Your screen goes to one place</dt><dd>While a session runs, voice and screen go to the AI provider you chose. SkyPilot has no server. With a model on your own computer, they stay in your network.</dd></div>
+    <div><dt>It asks before it sends</dt><dd>You see the real name and number first. You choose how often it asks. After it has read a web page or a notification, it always asks, so a text on the screen cannot give it orders to send something.</dd></div>
+    <div><dt>Some apps stay hidden</dt><dd>Banking, crypto, authenticator and password apps are never shown to the model and never filmed.</dd></div>
+    <div><dt>You can check what it did</dt><dd>Every task is filmed. The film stays on your phone.</dd></div>
+  </dl>
+</section>
+
+<section class="models">
+  <h2>Bring the model you like</h2>
+  <ul>
+    <li>Gemini <span>free key, with a daily limit for one model; SkyPilot then continues with another</span></li>
+    <li>OpenAI <span>Realtime voice, paid key</span></li>
+    <li>Claude <span>paid key</span></li>
+    <li>OpenRouter <span>paid key</span></li>
+    <li>Your computer <span>Ollama, LM Studio, vLLM</span></li>
+  </ul>
+</section>
+
+<section class="say" id="developers">
+  <div>
+    <h2>Your computer can use the phone too</h2>
+    <p>SkyPilot is also an MCP server. Claude Code, Cursor and others can then test your app on a real phone. It is off until you switch it on, it needs your token, and sending still waits for your yes.</p>
+    <p style="margin-top:20px"><a href="https://github.com/omarourrami0-droid/skypilot-android/blob/main/docs/MCP.md">How to connect it</a></p>
+  </div>
+  <pre><code>adb forward tcp:8765 tcp:8765
+claude mcp add --transport http phone \
+  http://127.0.0.1:8765/mcp \
+  --header "Authorization: Bearer YOUR_TOKEN"
+
+&gt; Open my app on the phone, go through
+  the sign-up, and tell me where it breaks.</code></pre>
+</section>
+
+<section id="install">
+  <h2>Three steps to your first task</h2>
+  <ol>
+    <li><div><h3>Install the APK</h3><p>From the <a href="https://github.com/omarourrami0-droid/skypilot-android/releases/latest">latest release</a>, or with <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/omarourrami0-droid/skypilot-android">Obtainium</a> to get updates.</p></div></li>
+    <li><div><h3>Paste your key</h3><p>You can create one for free in <a href="https://aistudio.google.com/apikey">Google AI Studio</a>. The app tests it for you.</p></div></li>
+    <li><div><h3>Switch on Accessibility and talk</h3><p>The app opens the right page on your phone and suggests a first task.</p></div></li>
+  </ol>
+  <details><summary>Android says "App blocked to protect your device"</summary><p>Play Protect blocks apps that use Accessibility when they come from a browser. Check the file against SHA256SUMS.txt in the release. Then install it from a computer with <code>adb install</code>, or turn off Play Store → your picture → Play Protect → settings → Scan apps, install, and turn it back on right away.</p></details>
+  <details><summary>The Accessibility switch is grey</summary><p>Open Settings → Apps → SkyPilot → the three dots → Allow restricted settings, then try again.</p></details>
+</section>
+</main>
+
+<footer>
+  <span>SkyPilot, MIT license</span>
+  <a href="https://github.com/omarourrami0-droid/skypilot-android">GitHub</a>
+  <a href="https://github.com/omarourrami0-droid/skypilot-android/blob/main/PRIVACY.md">Privacy</a>
+  <a href="https://github.com/omarourrami0-droid/skypilot-android/blob/main/SECURITY.md">Security</a>
+  <a href="https://github.com/omarourrami0-droid/skypilot-android/issues">Report a problem</a>
+</footer>
+<script>
+// The pointer looks at your cursor and leans towards the button you are about to press.
+(() => {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const svg = document.getElementById("pointer"), body = svg.querySelector(".body"), eye = svg.querySelector(".eye");
+  addEventListener("pointermove", (e) => {
+    const r = svg.getBoundingClientRect(), dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2), d = Math.hypot(dx, dy) || 1;
+    eye.style.transform = `translate(${(dx / d) * 5}px, ${(dy / d) * 5}px)`;
+    body.style.transform = `rotate(${Math.max(-14, Math.min(14, dx / 60))}deg)`;
+  }, { passive: true });
+  document.querySelectorAll(".hero .btn").forEach((b) => {
+    b.addEventListener("pointerenter", () => (body.style.transform = "translate(-14px, 4px) rotate(-16deg)"));
+  });
+})();
+</script>
 </body>
 </html>

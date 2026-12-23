@@ -16,21 +16,28 @@ import com.skypilot.agent.config.AiProvider
 import com.skypilot.agent.config.LiveModel
 import com.skypilot.agent.security.SecretRedactor
 import com.skypilot.agent.security.SecureHttpClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.net.URI
 import java.util.Locale
 import java.util.UUID
@@ -79,6 +86,12 @@ class UniversalVisionClient(
 
     // Rolling message history (Anthropic or OpenAI format depending on provider)
     private val history = mutableListOf<JSONObject>()
+
+    /** Parent of the running turn and of any turn queued behind it, so "stop" ends them all. */
+    private val turns: Job = SupervisorJob(scope.coroutineContext[Job])
+
+    @Volatile
+    private var activeCall: Call? = null
 
     private val resolvedEndpoint: Pair<Boolean, String> by lazy {
         when (config.model.provider) {
@@ -137,7 +150,7 @@ class UniversalVisionClient(
             listener.onError(msgOrUrl)
             return
         }
-        initTts()
+        if (config.voiceEnabled) initTts()
         connected.set(true)
         listener.onConnected("universal_${config.model.provider.id}_${UUID.randomUUID().toString().take(8)}")
         if (!micMuted.get()) {
@@ -185,12 +198,16 @@ class UniversalVisionClient(
         val clean = text.replace(Regex("[*_`#]+"), "").trim()
         if (clean.isEmpty() || !ttsReady || closedByUser.get()) return
         val locale = detectTtsLocale(clean, config.uiLanguageProvider())
+        // Set before speak(): TTS can take a while to start, and the recognizer would hear the reply as a command.
+        isSpeaking.set(true)
         mainHandler.post {
             stopSttListening()
             try {
                 tts?.language = locale
-                tts?.speak(clean.take(420), TextToSpeech.QUEUE_FLUSH, null, "sp_${System.currentTimeMillis()}")
+                val queued = tts?.speak(clean.take(420), TextToSpeech.QUEUE_FLUSH, null, "sp_${System.currentTimeMillis()}")
+                if (queued != TextToSpeech.SUCCESS) isSpeaking.set(false)
             } catch (t: Throwable) {
+                isSpeaking.set(false)
                 Log.w(TAG, "TTS speak failed: ${t.message}")
             }
         }
@@ -209,7 +226,7 @@ class UniversalVisionClient(
     }
 
     private fun startSttListening() {
-        if (closedByUser.get() || !connected.get() || micMuted.get() || isSpeaking.get() || isListeningStt.get()) return
+        if (!config.voiceEnabled || closedByUser.get() || !connected.get() || micMuted.get() || isSpeaking.get() || isListeningStt.get()) return
         if (!SpeechRecognizer.isRecognitionAvailable(appContext)) return
         try {
             if (speechRecognizer == null) {
@@ -235,10 +252,9 @@ class UniversalVisionClient(
                             isListeningStt.set(false)
                             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             val spoken = matches?.firstOrNull()?.trim().orEmpty()
-                            if (spoken.isNotEmpty()) {
-                                listener.onTranscript("user", spoken, true)
-                                submitUserTurn(spoken)
-                            } else if (connected.get() && !micMuted.get() && !closedByUser.get()) {
+                            if (spoken.isNotEmpty() && !listener.onDeviceSpeech(spoken)) submitUserTurn(spoken)
+                            // Keep listening while a task runs, otherwise a spoken "stop" could not be heard.
+                            if (connected.get() && !micMuted.get() && !closedByUser.get()) {
                                 mainHandler.postDelayed({ startSttListening() }, 450L)
                             }
                         }
@@ -294,8 +310,21 @@ class UniversalVisionClient(
         pendingToolWaiters.remove(outcome.callId)?.complete(outcome)
     }
 
+    override fun cancelTurn() {
+        turns.cancelChildren()
+        activeCall?.cancel()
+        pendingToolWaiters.values.forEach { it.cancel() }
+        pendingToolWaiters.clear()
+        isSpeaking.set(false)
+        mainHandler.post { try { tts?.stop() } catch (_: Throwable) {} }
+    }
+
+    override fun clearVideoFrame() {
+        latestFrameJpeg = null
+    }
+
     private fun submitUserTurn(userText: String) {
-        scope.launch {
+        scope.launch(turns) {
             turnMutex.withLock {
                 if (!connected.get() || closedByUser.get()) return@withLock
                 listener.onStatusChanged("thinking")
@@ -305,15 +334,18 @@ class UniversalVisionClient(
                     } else {
                         runOpenAiCompatTurnLoop(userText)
                     }
+                } catch (c: CancellationException) {
+                    throw c
                 } catch (t: Throwable) {
                     val safeMsg = SecretRedactor.redactErrorMessage(
                         t.message ?: t.javaClass.simpleName,
                         config.extraSecretsProvider()
                     )
                     Log.e(TAG, "Vision turn failed: $safeMsg")
-                    listener.onError(safeMsg)
+                    if (!closedByUser.get()) listener.onTurnFailed(safeMsg)
                 } finally {
-                    listener.onStatusChanged("idle")
+                    VisionHistory.dropUnansweredCalls(history)
+                    if (!closedByUser.get()) listener.onStatusChanged("idle")
                     if (connected.get() && !micMuted.get() && !isSpeaking.get() && !closedByUser.get()) {
                         mainHandler.postDelayed({ startSttListening() }, 400L)
                     }
@@ -324,7 +356,7 @@ class UniversalVisionClient(
 
     private suspend fun runAnthropicTurnLoop(userText: String) {
         val contentArr = JSONArray()
-        latestFrameJpeg?.let { jpeg ->
+        takeLatestFrame()?.let { jpeg ->
             contentArr.put(
                 JSONObject()
                     .put("type", "image")
@@ -339,7 +371,7 @@ class UniversalVisionClient(
         }
         contentArr.put(JSONObject().put("type", "text").put("text", userText))
         history.add(JSONObject().put("role", "user").put("content", contentArr))
-        trimHistory()
+        VisionHistory.trim(history, MAX_HISTORY_ITEMS)
 
         val toolsJson = ToolDefinitions.toAnthropicToolsJson()
         val endpoint = resolvedEndpoint.second
@@ -362,7 +394,7 @@ class UniversalVisionClient(
                 .post(body.toString().toRequestBody("application/json".toMediaType()))
                 .build()
 
-            val respJson = executeJsonCall(req) ?: break
+            val respJson = executeJsonCall(req)
             val blocks = respJson.optJSONArray("content") ?: JSONArray()
             history.add(JSONObject().put("role", "assistant").put("content", blocks))
 
@@ -379,12 +411,8 @@ class UniversalVisionClient(
                         }
                     }
                     "tool_use" -> {
-                        val id = b.optString("id")
-                        val name = b.optString("name")
                         val input = b.optJSONObject("input") ?: JSONObject()
-                        if (id.isNotEmpty() && name.isNotEmpty()) {
-                            toolUses.add(ToolCallRequest(id, name, input))
-                        }
+                        toolUses.add(ToolCallRequest(b.optString("id"), b.optString("name"), input))
                     }
                 }
             }
@@ -427,13 +455,14 @@ class UniversalVisionClient(
                 )
             }
             history.add(JSONObject().put("role", "user").put("content", resultsContent))
-            trimHistory()
+            VisionHistory.trim(history, MAX_HISTORY_ITEMS)
+            if (step == MAX_AGENT_STEPS - 1) listener.onTurnFailed("Stopped after $MAX_AGENT_STEPS steps without finishing.")
         }
     }
 
     private suspend fun runOpenAiCompatTurnLoop(userText: String) {
         val userContent = JSONArray().put(JSONObject().put("type", "text").put("text", userText))
-        latestFrameJpeg?.let { jpeg ->
+        takeLatestFrame()?.let { jpeg ->
             userContent.put(
                 JSONObject()
                     .put("type", "image_url")
@@ -444,7 +473,7 @@ class UniversalVisionClient(
             )
         }
         history.add(JSONObject().put("role", "user").put("content", userContent))
-        trimHistory()
+        VisionHistory.trim(history, MAX_HISTORY_ITEMS)
 
         val toolsJson = ToolDefinitions.toOpenAiChatToolsJson()
         val endpoint = resolvedEndpoint.second
@@ -475,11 +504,11 @@ class UniversalVisionClient(
                 reqBuilder.header("X-Title", "SkyPilot")
             }
 
-            val respJson = executeJsonCall(reqBuilder.build()) ?: break
+            val respJson = executeJsonCall(reqBuilder.build())
             val msg = respJson.optJSONArray("choices")
                 ?.optJSONObject(0)
                 ?.optJSONObject("message")
-                ?: break
+                ?: throw IOException("The server returned no answer: ${respJson.toString().take(200)}")
 
             history.add(msg)
 
@@ -489,14 +518,13 @@ class UniversalVisionClient(
             if (toolCallsArr != null) {
                 for (i in 0 until toolCallsArr.length()) {
                     val tc = toolCallsArr.optJSONObject(i) ?: continue
-                    val id = tc.optString("id").ifBlank { "call_$i" }
+                    // Some local servers omit the id; the echoed message and the result must still carry the same one.
+                    val id = tc.optString("id").ifBlank { "call_${UUID.randomUUID()}".also { tc.put("id", it) } }
                     val fn = tc.optJSONObject("function") ?: continue
                     val name = fn.optString("name")
                     val argsRaw = fn.optString("arguments").ifBlank { "{}" }
                     val args = try { JSONObject(argsRaw) } catch (_: Throwable) { JSONObject() }
-                    if (name.isNotEmpty()) {
-                        toolUses.add(ToolCallRequest(id, name, args))
-                    }
+                    toolUses.add(ToolCallRequest(id, name, args))
                 }
             }
 
@@ -524,7 +552,7 @@ class UniversalVisionClient(
             }
             latestPostActionJpeg?.let { jpeg ->
                 val imgArr = JSONArray()
-                    .put(JSONObject().put("type", "text").put("text", "Updated screen after tool execution:"))
+                    .put(JSONObject().put("type", "text").put("text", VisionHistory.SCREEN_UPDATE_TEXT))
                     .put(
                         JSONObject()
                             .put("type", "image_url")
@@ -535,15 +563,19 @@ class UniversalVisionClient(
                     )
                 history.add(JSONObject().put("role", "user").put("content", imgArr))
             }
-            trimHistory()
+            VisionHistory.trim(history, MAX_HISTORY_ITEMS)
+            if (step == MAX_AGENT_STEPS - 1) listener.onTurnFailed("Stopped after $MAX_AGENT_STEPS steps without finishing.")
         }
     }
 
-    private suspend fun dispatchAndAwaitTool(req: ToolCallRequest): ToolCallOutcome {
+    private suspend fun dispatchAndAwaitTool(call: ToolCallRequest): ToolCallOutcome {
+        currentCoroutineContext().ensureActive()
+        // Servers may reuse ids between responses, and the service drops a repeated id as a duplicate.
+        val req = call.copy(callId = "rest_${UUID.randomUUID()}")
         val deferred = CompletableDeferred<ToolCallOutcome>()
         pendingToolWaiters[req.callId] = deferred
         listener.onToolCall(req)
-        return withTimeoutOrNull(45_000L) {
+        return withTimeoutOrNull(TOOL_TIMEOUT_MS) {
             deferred.await()
         } ?: run {
             pendingToolWaiters.remove(req.callId)
@@ -556,68 +588,43 @@ class UniversalVisionClient(
         }
     }
 
-    private fun executeJsonCall(request: Request): JSONObject? {
-        return try {
-            okHttp.newCall(request).execute().use { resp ->
-                val rawBody = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    val safeErr = SecretRedactor.redactErrorMessage(
-                        "HTTP ${resp.code}: ${rawBody.take(220)}",
-                        config.extraSecretsProvider()
-                    )
-                    listener.onError(safeErr)
-                    null
-                } else {
-                    JSONObject(rawBody)
+    private fun takeLatestFrame(): ByteArray? = latestFrameJpeg.also { latestFrameJpeg = null }
+
+    /** Retries only what can succeed on a second try (rate limit, server error, dropped connection). */
+    private suspend fun executeJsonCall(request: Request): JSONObject {
+        var lastError: IOException? = null
+        for (attempt in 1..MAX_ATTEMPTS) {
+            if (attempt > 1) delay(1_000L shl (attempt - 1))
+            currentCoroutineContext().ensureActive()
+            val call = okHttp.newCall(request).also { activeCall = it }
+            try {
+                call.execute().use { resp ->
+                    currentCoroutineContext().ensureActive()
+                    val rawBody = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        val json = JSONObject(rawBody)
+                        val error = json.opt("error")
+                        if (error == null || error == JSONObject.NULL) return json
+                        throw TurnRejected("The server reported an error: ${error.toString().take(220)}")
+                    }
+                    val message = "HTTP ${resp.code}: ${rawBody.take(220)}"
+                    if (resp.code != 408 && resp.code != 429 && resp.code < 500) throw TurnRejected(message)
+                    lastError = IOException(message)
                 }
+            } catch (rejected: TurnRejected) {
+                throw rejected
+            } catch (io: IOException) {
+                currentCoroutineContext().ensureActive() // cancelTurn() surfaces here as an IOException
+                lastError = io
+            } finally {
+                activeCall = null
             }
-        } catch (t: Throwable) {
-            val safeErr = SecretRedactor.redactErrorMessage(
-                t.message ?: t.javaClass.simpleName,
-                config.extraSecretsProvider()
-            )
-            listener.onError(safeErr)
-            null
         }
+        throw lastError ?: IOException("Request failed")
     }
 
-    private fun trimHistory() {
-        // Keep history compact and drop older base64 images beyond the latest 2 turns
-        while (history.size > MAX_HISTORY_ITEMS) {
-            history.removeAt(0)
-        }
-        var keptImages = 0
-        for (idx in history.indices.reversed()) {
-            val item = history[idx]
-            val content = item.optJSONArray("content") ?: continue
-            var hasImage = false
-            for (j in 0 until content.length()) {
-                val part = content.optJSONObject(j) ?: continue
-                val type = part.optString("type")
-                if (type == "image" || type == "image_url") {
-                    hasImage = true
-                    break
-                }
-            }
-            if (hasImage) {
-                keptImages++
-                if (keptImages > 2) {
-                    val filtered = JSONArray()
-                    for (j in 0 until content.length()) {
-                        val part = content.optJSONObject(j) ?: continue
-                        val type = part.optString("type")
-                        if (type != "image" && type != "image_url") {
-                            filtered.put(part)
-                        }
-                    }
-                    if (filtered.length() == 0) {
-                        filtered.put(JSONObject().put("type", "text").put("text", "[previous screen frame omitted]"))
-                    }
-                    item.put("content", filtered)
-                }
-            }
-        }
-    }
+    /** The server understood the request and refused it, so repeating it cannot help. */
+    private class TurnRejected(message: String) : IOException(message)
 
     override fun disconnect(cleanComplete: Boolean) {
         closedByUser.set(true)
@@ -636,6 +643,7 @@ class UniversalVisionClient(
                 tts = null
             } catch (_: Throwable) {}
         }
+        activeCall?.cancel()
         scope.cancel()
         okHttp.dispatcher.executorService.shutdown()
     }
@@ -644,7 +652,9 @@ class UniversalVisionClient(
 
     companion object {
         private const val TAG = "UniversalVisionClient"
-        private const val MAX_AGENT_STEPS = 14
-        private const val MAX_HISTORY_ITEMS = 22
+        private const val MAX_AGENT_STEPS = 30
+        private const val MAX_HISTORY_ITEMS = 40
+        private const val TOOL_TIMEOUT_MS = 60_000L
+        private const val MAX_ATTEMPTS = 3
     }
 }

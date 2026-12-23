@@ -12,8 +12,8 @@ android {
         applicationId = "com.skypilot.agent"
         minSdk = 30
         targetSdk = 34
-        versionCode = 5
-        versionName = "3.5.0"
+        versionCode = 6
+        versionName = "3.6.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

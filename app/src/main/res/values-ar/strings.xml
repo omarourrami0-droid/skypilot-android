@@ -4,8 +4,8 @@
     <string name="accessibility_service_label">SkyPilot AI Control</string>
     <string name="accessibility_service_description">يمنح وكيل SkyPilot القدرة على رؤية الشاشة وتنفيذ اللمسات والكتابة وفتح الهاتف والتحكم الكامل بالتطبيقات استجابة لأوامرك الصوتية أو النصية.</string>
     <string name="notification_service_label">SkyPilot Notifications</string>
-    <string name="widget_description">إطلاق فوري لـ SkyPilot 3.0 وفحص الشاشة وحالة الهاتف من الشاشة الرئيسية.</string>
-    <string name="widget_title_text">SkyPilot 3.0 • طيّار الهاتف</string>
+    <string name="widget_description">إطلاق فوري لـ SkyPilot وفحص الشاشة وحالة الهاتف من الشاشة الرئيسية.</string>
+    <string name="widget_title_text">SkyPilot • طيّار الهاتف</string>
     <string name="widget_btn_start_text">انطلاق صوتي</string>
     <string name="widget_btn_screen_text">افحص الشاشة</string>
     <string name="widget_btn_status_text">حالة الهاتف</string>

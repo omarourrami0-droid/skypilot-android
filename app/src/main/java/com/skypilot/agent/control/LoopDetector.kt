@@ -29,6 +29,9 @@ class LoopDetector(private val windowSize: Int = 8) {
     private var lastScreenHash = 0
     private var lastOpenAppKey = ""
     private var consecutiveOpenAppCount = 0
+    private var sameTarget = 0
+    private var lastTool = ""
+    private var lastArgs = ""
 
     private val guardedTools = setOf(
         "tap", "tap_element", "tap_text", "double_tap", "long_press",
@@ -42,6 +45,12 @@ class LoopDetector(private val windowSize: Int = 8) {
         lastScreenHash = 0
         lastOpenAppKey = ""
         consecutiveOpenAppCount = 0
+        sameTarget = 0
+    }
+
+    private companion object {
+        /** High enough for a volume or number button that is really meant to be pressed several times. */
+        const val SAME_TARGET_LIMIT = 8
     }
 
     fun recordAndEvaluate(
@@ -95,6 +104,15 @@ class LoopDetector(private val windowSize: Int = 8) {
         }
         if (exactSameCount >= 3) {
             return escalate("Identical action ($tool) repeated 3 times without changing the screen.", screenHash)
+        }
+
+        // Pattern 1b: the same target again and again. A video or an animation makes every screen look new, so do not ask the screen.
+        sameTarget = if (tool == lastTool && argsKey == lastArgs) sameTarget + 1 else 1
+        lastTool = tool
+        lastArgs = argsKey
+        if (sameTarget >= SAME_TARGET_LIMIT && tool !in setOf("swipe", "scroll")) {
+            sameTarget = 0
+            return escalate("The same $tool was done $SAME_TARGET_LIMIT times in a row.", screenHash)
         }
 
         // Pattern 2: Oscillation A -> B -> A -> B on unchanged screen hashes

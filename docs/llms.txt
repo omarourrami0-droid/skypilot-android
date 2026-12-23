@@ -1,0 +1,12 @@
+# SkyPilot
+
+> Free, open-source Android app (MIT). You talk, and it uses the apps on your phone: it looks at the screen, taps, types, checks the result and stops. Android 11 or newer, no PC, no root, no account. Works with a Gemini key (free tier available), OpenAI, Claude, OpenRouter, or a model on your own computer.
+
+- [README](https://github.com/omarourrami0-droid/skypilot-android/blob/main/README.md): what it does, installing, models, comparison
+- [MCP server](https://github.com/omarourrami0-droid/skypilot-android/blob/main/docs/MCP.md): use a real phone from Claude Code, Cursor and others
+- [Skills](https://github.com/omarourrami0-droid/skypilot-android/tree/main/app/src/main/assets/skills): Markdown files that explain apps
+- [Security](https://github.com/omarourrami0-droid/skypilot-android/blob/main/SECURITY.md) and [privacy](https://github.com/omarourrami0-droid/skypilot-android/blob/main/PRIVACY.md)
+- [For coding agents](https://github.com/omarourrami0-droid/skypilot-android/blob/main/AGENTS.md)
+- [Releases](https://github.com/omarourrami0-droid/skypilot-android/releases)
+
+Limits: it needs the Accessibility permission. Play Protect may block the APK when it is installed from a browser. While a session runs, the screen goes to the chosen AI provider. It has mainly been tested on a Samsung Galaxy A25.

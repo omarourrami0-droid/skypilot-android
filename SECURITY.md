@@ -15,6 +15,8 @@ SkyPilot operates with high Android privileges (`AccessibilityService`, `Notific
 | **Tapjacking & Audio-Replay Approval** | Confirmation overlays enable `filterTouchesWhenObscured = true`, reject `FLAG_WINDOW_IS_OBSCURED` / `FLAG_WINDOW_IS_PARTIALLY_OBSCURED`, and disable voice confirmation for destructive/financial/shell actions — requiring a physical 1.0-second uninterrupted touch hold. |
 | **Local IPC & Binder Surface** | `SkyPilotImeService` uses strictly in-process invocation (no BroadcastReceiver). `ShizukuUserService` validates `Binder.getCallingUid()` against SkyPilot's own package UID. `MainActivity` rejects external API key / auto-start intent extras and validates shared `content://` MIME types with a 12 MB streaming cap. |
 | **Lock Screen Protection** | Optional local unlock (Swipe / PIN / Password / 3×3 Pattern) is biometric-gated to configure/test, verifies `com.android.systemui` exclusively before entering digits/patterns, uses hardware `KeyEvent` injection (never shell `input text`), wipes in-memory `CharArray`s after use, and locks out automatically after 2 consecutive failures. |
+| **Computer access (MCP)** | Off by default and never restarted by the system. Listens on `127.0.0.1` only, needs a 192-bit token compared in constant time, refuses any request with an `Origin` header or a foreign `Host`. Allow-list of 19 tools without shell, unlock, notifications, contacts, clipboard, messages and calls. Its input always counts as untrusted, so outbound taps need the owner's yes even at the highest trust level. |
+| **Skills** | Plain text without rights: they add no tools and cannot skip a confirmation. Added skills stay off until the owner switches them on, with the full text on the same page. |
 
 ## Supported Versions
 

@@ -1,10 +1,13 @@
-SkyPilot is an open-source (MIT), privacy-hardened AI phone pilot that runs 100% natively on Android 11–15+ with no tethered PC, no cloud relay servers, and zero telemetry.
+You talk, SkyPilot does the tapping. It hears you, looks at your screen and works inside the apps you already have.
 
-Speak naturally in 70+ languages, stream your redacted screen, and let SkyPilot execute verified multi-step workflows across any app with 39 native tools and code-enforced security.
+"Tell Mina I'm ten minutes late." "Every weekday at eight, read me my notifications." "Find that song on YouTube and play it."
 
-Key Features:
-- Multi-Provider Freedom (BYOK or 100% Local): Switch between Google Gemini Live, OpenAI Realtime WebSocket, Anthropic Claude Vision, OpenRouter, or self-hosted Ollama / LM Studio / vLLM over your local LAN.
-- Code-Enforced Security Fortress: 4-tier hardware-backed Biometric Trust Dial (CryptoObject), indirect prompt-injection taint tracking, homoglyph-hardened risky-button confirmation floor, multi-window banking/2FA Privacy Shield (including split-screen and PiP), StrongBox/TEE AES-256-GCM Keystore, Root-CA TLS pinning, FLAG_SECURE, and anti-tapjacking 1.0s physical hold.
-- 39 Precision OS Tools & 0ms Local Instant Commands: Works out of the box with AccessibilityService, with optional Shizuku support for sub-25ms input injection.
-- Universal Lock Screen Support: Owner-configured Swipe, PIN, Password, or 3x3 Pattern unlock with biometric setup and a hard 2-failure lockout fuse.
-- Cross-OEM Compatibility Doctor: Built-in guidance for Samsung OneUI, Xiaomi HyperOS/MIUI, OPPO/OnePlus/Realme, Vivo, Huawei, and Pixel/AOSP.
+- Works in real apps: it taps, types, scrolls and searches, and checks the result on the screen.
+- Finishes, then stops: a second check of the final screen, then hands off until you ask again.
+- Asks before it sends or calls, and shows the real name and number.
+- Films every task, on your phone only.
+- Automations at a time or when a notification arrives.
+- Say "stop", or take over and let it carry on.
+- Your choice of model: Gemini (a free key is enough to start), OpenAI, Claude, OpenRouter, or your own computer with Ollama, LM Studio or vLLM.
+
+Good to know: SkyPilot uses the Accessibility permission to read the screen and press buttons. While a session runs, your voice and screen go to the AI provider you chose, and nowhere else. Banking and password apps stay hidden. No ads, no analytics, no account. Open source under the MIT license.
