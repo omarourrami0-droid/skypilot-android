@@ -362,14 +362,6 @@ class SecurePrefs(context: Context) {
         get() = prefs.getBoolean(KEY_EDGE_GLOW, true)
         set(value) = prefs.edit().putBoolean(KEY_EDGE_GLOW, value).apply()
 
-    /** When a model's free daily allowance comes back; 0 when it is not used up. */
-    fun usedUpUntil(modelId: String): Long = prefs.getLong(usedUpKey(modelId), 0L)
-
-    fun markUsedUp(modelId: String, until: Long) = prefs.edit().putLong(usedUpKey(modelId), until).apply()
-
-    /** The allowance belongs to the key's project, so a new key starts afresh. */
-    private fun usedUpKey(modelId: String) = "used_up_${modelId}_${apiKeyFor(AiProvider.GEMINI).hashCode()}"
-
     /** Names of skills whose switch differs from its default: built-in ones are on, added ones are off. */
     var changedSkills: Set<String>
         get() = prefs.getStringSet("changed_skills", emptySet()).orEmpty().toSet()
@@ -387,8 +379,13 @@ class SecurePrefs(context: Context) {
 
     /** How long the pointer flies to a control before it taps, in milliseconds. */
     var pointerTravelMs: Long
-        get() = prefs.getLong("pointer_travel_ms", 210L).coerceIn(80L, 900L)
+        get() = prefs.getLong("pointer_travel_ms", 110L).coerceIn(80L, 900L)
         set(value) = prefs.edit().putLong("pointer_travel_ms", value).apply()
+
+    /** How late the stopwatch of [app] starts counting, learned from its own display. */
+    fun clockLagMs(app: String): Long = prefs.getLong("clock_lag_$app", 0L)
+
+    fun setClockLagMs(app: String, ms: Long) = prefs.edit().putLong("clock_lag_$app", ms).apply()
 
     var aimReticleEnabled: Boolean
         get() = prefs.getBoolean(KEY_AIM_RETICLE, true)

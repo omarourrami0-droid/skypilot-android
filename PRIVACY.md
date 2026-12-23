@@ -6,6 +6,7 @@ SkyPilot is open-source, self-brought-key software with **zero SkyPilot backend 
 - **API Keys & Endpoints:** Stored locally, encrypted with AES-256-GCM in hardware-backed Android Keystore (StrongBox/TEE). Never exported or backed up to Google Drive.
 - **Optional Lock Screen Credential (PIN / Password / 3×3 Pattern):** Stored under an isolated Android Keystore alias (`skypilot_unlock_v2`). Never transmitted to any AI model or third party.
 - **Mission History, Routines & Thumbnails:** Stored locally encrypted on-device and pruned automatically.
+- **Ways that worked:** After a task that was proved to be done, the names of the buttons that led there are stored encrypted on-device (at most 24 ways). Nothing is stored from tasks in which something was typed, sent, called or read from the web. **Settings → Memory** shows how many there are and deletes them.
 - **Films of your tasks:** Pictures of the screen while SkyPilot works, with your words and its steps. They stay in the app's private storage (400 MB at most, oldest deleted first), are never uploaded, and leave out Privacy-Shielded apps and password fields. Turn them off under **Settings → Privacy**, or delete them with the task.
 - **Privacy-Shielded Apps:** Banking apps, crypto wallets, 2FA authenticators, password managers, SkyPilot itself, and any custom packages you exclude are automatically blocked from screen capture, accessibility text extraction, and notification reading.
 
@@ -15,6 +16,7 @@ When you start an active live session (after accepting the in-app disclosure mod
 - **Redacted screen frames & UI snapshots** (password/OTP boxes masked; Privacy-Shielded apps excluded) while Vision is toggled ON.
 - **With a Gemini key, the final picture of a task** is also sent to a second Gemini model of the same provider, which checks whether the task is done.
 - **Optional encrypted memory notes** — included in the session prompt only if **Include Memory Notes in AI Context** is enabled (can be turned OFF in Settings).
+- **Ways that worked** — included in the session prompt under the same switch as memory notes.
 
 - **If you switch on "Use from a computer",** the AI program on that computer gets the screen (with the same protected apps and fields left out) and passes it on to its own provider. It is off by default and does not start again by itself.
 

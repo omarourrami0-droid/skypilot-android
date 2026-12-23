@@ -168,6 +168,9 @@ data class UiStrings(
     val memorySaveBtn: String,
     val memorySavedMsg: String,
     val memoryDeletedFmt: String,
+    val learnedTitle: String,
+    val learnedFmt: String,
+    val learnedForget: String,
 
     val grpApiKey: String,
     val apiKeyLabel: String,
@@ -251,7 +254,7 @@ data class UiStrings(
     val thinkingBanner: String,
     val connectionErrorBanner: String,
     val reconnectingAttemptFmt: String,
-    val dailyLimitSwitchFmt: String,
+    val dailyLimitFmt: String,
     val missionDoneOutcome: String,
     val missionEndedOutcome: String,
     val missionErrorOutcome: String,
@@ -427,6 +430,7 @@ object AppStrings {
             "tap_element" -> if (argPreview.isNotBlank()) "ينقر العنصر #$argPreview" else "ينقر عنصراً"
             "tap_text" -> if (argPreview.isNotBlank()) "ينقر «$argPreview»" else "ينقر نصاً"
             "tap" -> "ينقر على الشاشة"
+            "tap_sequence" -> if (argPreview.isNotBlank()) "يضغط بالتتابع: $argPreview" else "يضغط عدة أزرار"
             "double_tap" -> "نقر مزدوج"
             "long_press" -> "ضغط مطوّل"
             "swipe", "scroll" -> "يمرّر الشاشة"
@@ -473,6 +477,7 @@ object AppStrings {
             "tap_element" -> if (argPreview.isNotBlank()) "Appui sur #$argPreview" else "Appui sur élément"
             "tap_text" -> if (argPreview.isNotBlank()) "Appui « $argPreview »" else "Appui sur texte"
             "tap" -> "Appui sur l'écran"
+            "tap_sequence" -> if (argPreview.isNotBlank()) "Appuis : $argPreview" else "Plusieurs appuis"
             "double_tap" -> "Double appui"
             "long_press" -> "Appui long"
             "swipe", "scroll" -> "Défilement..."
@@ -519,6 +524,7 @@ object AppStrings {
             "tap_element" -> if (argPreview.isNotBlank()) "Tapping element #$argPreview" else "Tapping element"
             "tap_text" -> if (argPreview.isNotBlank()) "Tapping \"$argPreview\"" else "Tapping label"
             "tap" -> "Tapping screen"
+            "tap_sequence" -> if (argPreview.isNotBlank()) "Pressing $argPreview" else "Pressing several buttons"
             "double_tap" -> "Double tapping"
             "long_press" -> "Long pressing"
             "swipe", "scroll" -> "Scrolling screen"
@@ -570,6 +576,7 @@ object AppStrings {
                 "tap_element" -> if (a.isNotEmpty()) "نقر «$a»" else "نقر عنصر"
                 "tap_text" -> if (a.isNotEmpty()) "نقر «$a»" else "نقر نص"
                 "tap" -> if (a.isNotEmpty()) "نقر ($a)" else "نقر على الشاشة"
+                "tap_sequence" -> if (a.isNotEmpty()) "ضغط بالتتابع: $a" else "ضغط عدة أزرار"
                 "double_tap" -> if (a.isNotEmpty()) "نقر مزدوج ($a)" else "نقر مزدوج"
                 "long_press" -> if (a.isNotEmpty()) "ضغط مطوّل ($a)" else "ضغط مطوّل"
                 "swipe" -> "تمرير الشاشة"
@@ -617,6 +624,7 @@ object AppStrings {
                 "tap_element" -> if (a.isNotEmpty()) "Appui « $a »" else "Appui élément"
                 "tap_text" -> if (a.isNotEmpty()) "Appui « $a »" else "Appui texte"
                 "tap" -> if (a.isNotEmpty()) "Appui ($a)" else "Appui écran"
+                "tap_sequence" -> if (a.isNotEmpty()) "Appuis : $a" else "Plusieurs appuis"
                 "double_tap" -> if (a.isNotEmpty()) "Double appui ($a)" else "Double appui"
                 "long_press" -> if (a.isNotEmpty()) "Appui long ($a)" else "Appui long"
                 "swipe" -> "Balayage écran"
@@ -664,6 +672,7 @@ object AppStrings {
                 "tap_element" -> if (a.isNotEmpty()) "Tap \"$a\"" else "Tap element"
                 "tap_text" -> if (a.isNotEmpty()) "Tap \"$a\"" else "Tap label"
                 "tap" -> if (a.isNotEmpty()) "Tap ($a)" else "Tap screen"
+                "tap_sequence" -> if (a.isNotEmpty()) "Pressed $a" else "Pressed several buttons"
                 "double_tap" -> if (a.isNotEmpty()) "Double tap ($a)" else "Double tap"
                 "long_press" -> if (a.isNotEmpty()) "Long press ($a)" else "Long press"
                 "swipe" -> "Swipe screen"
@@ -985,12 +994,15 @@ object AppStrings {
         btnEnable = "Enable",
         btnDefaultAssistant = "Set SkyPilot as Default Digital Assistant",
         grpMemory = "Encrypted Persistent Memory",
-        memoryHint = "Save nicknames and preferences (e.g., Mom -> +2126...) — automatically recalled on every session.",
+        memoryHint = "Save nicknames and preferences (e.g., Mom -> +1555...) — automatically recalled on every session.",
         memoryKeyLabel = "Key / Nickname",
         memoryValLabel = "Value / Phone",
         memorySaveBtn = "Save to Memory",
         memorySavedMsg = "Saved encrypted to persistent memory.",
         memoryDeletedFmt = "Removed \"%s\" from memory.",
+        learnedTitle = "Learned from your tasks",
+        learnedFmt = "It knows the way for %d tasks and does them faster next time. Nothing you typed or sent is kept.",
+        learnedForget = "Forget",
         grpApiKey = "Gemini API Key (Keystore AES-256)",
         apiKeyLabel = "Gemini API Key",
         apiKeySaveBtn = "Save Key",
@@ -1066,7 +1078,7 @@ object AppStrings {
         thinkingBanner = "Thinking...",
         connectionErrorBanner = "Connection error",
         reconnectingAttemptFmt = "Reconnecting (%d/3)...",
-        dailyLimitSwitchFmt = "Today's free use of %s is finished. Continuing with %s.",
+        dailyLimitFmt = "Today's free use of %s is finished. It is back in %s hours. To go on now, change the key or the model in Settings.",
         missionDoneOutcome = "Completed",
         missionEndedOutcome = "Session ended",
         missionErrorOutcome = "Stopped on error",
@@ -1219,6 +1231,9 @@ object AppStrings {
         memorySaveBtn = "حفظ في الذاكرة",
         memorySavedMsg = "تم حفظ المعلومة مشفّرة في الذاكرة الدائمة.",
         memoryDeletedFmt = "تم مسح «%s» من الذاكرة.",
+        learnedTitle = "تعلّمه من مهامك",
+        learnedFmt = "يعرف طريق %d من المهام، فينجزها أسرع في المرة القادمة. لا يحفظ ما كتبته أو أرسلته.",
+        learnedForget = "انسَ",
         grpApiKey = "مفتاح Gemini API (تشفير Keystore)",
         apiKeyLabel = "Gemini API Key",
         apiKeySaveBtn = "حفظ المفتاح",
@@ -1294,7 +1309,7 @@ object AppStrings {
         thinkingBanner = "يفكّر...",
         connectionErrorBanner = "خطأ في الاتصال",
         reconnectingAttemptFmt = "إعادة الاتصال (%d/3)...",
-        dailyLimitSwitchFmt = "انتهى الاستعمال المجاني اليوم من %s. أكمل بواسطة %s.",
+        dailyLimitFmt = "انتهى الاستعمال المجاني اليوم من %s. يعود بعد %s ساعة. لتكمل الآن، غيّر المفتاح أو النموذج في الإعدادات.",
         missionDoneOutcome = "أُنجزت",
         missionEndedOutcome = "انتهت الجلسة",
         missionErrorOutcome = "توقفت بسبب خطأ",
@@ -1441,12 +1456,15 @@ object AppStrings {
         btnEnable = "Activer",
         btnDefaultAssistant = "Définir SkyPilot comme Assistant par défaut",
         grpMemory = "Mémoire persistante chiffrée",
-        memoryHint = "Enregistrez vos surnoms et préférences (ex. Maman -> +2126...) — rappelés à chaque session.",
+        memoryHint = "Enregistrez vos surnoms et préférences (ex. Maman -> +1555...) — rappelés à chaque session.",
         memoryKeyLabel = "Clé / Surnom",
         memoryValLabel = "Valeur / Numéro",
         memorySaveBtn = "Enregistrer",
         memorySavedMsg = "Enregistré de manière chiffrée en mémoire.",
         memoryDeletedFmt = "« %s » supprimé de la mémoire.",
+        learnedTitle = "Appris de vos tâches",
+        learnedFmt = "Il connaît le chemin de %d tâches et les fera plus vite. Rien de ce que vous avez écrit ou envoyé n'est gardé.",
+        learnedForget = "Oublier",
         grpApiKey = "Clé Gemini API (Keystore AES-256)",
         apiKeyLabel = "Clé Gemini API",
         apiKeySaveBtn = "Enregistrer la clé",
@@ -1522,7 +1540,7 @@ object AppStrings {
         thinkingBanner = "Réfléchit...",
         connectionErrorBanner = "Erreur de connexion",
         reconnectingAttemptFmt = "Reconnexion (%d/3)...",
-        dailyLimitSwitchFmt = "L'usage gratuit de %s est épuisé pour aujourd'hui. On continue avec %s.",
+        dailyLimitFmt = "L'usage gratuit de %s est épuisé pour aujourd'hui. Il revient dans %s h. Pour continuer maintenant, changez la clé ou le modèle dans les réglages.",
         missionDoneOutcome = "Terminée",
         missionEndedOutcome = "Session terminée",
         missionErrorOutcome = "Arrêtée sur erreur",

@@ -160,12 +160,12 @@ object SafetyGuard {
     )
 
     private val screenReturningTools = setOf(
-        "see_screen", "read_screen_text", "tap", "tap_element", "tap_text", "double_tap",
+        "see_screen", "read_screen_text", "tap", "tap_element", "tap_text", "tap_sequence", "double_tap",
         "long_press", "swipe", "scroll", "press_key", "wait_seconds"
     )
 
     private val selfSettingsProtectTools = setOf(
-        "tap", "tap_element", "tap_text", "double_tap", "long_press", "swipe", "scroll", "type_text", "press_key"
+        "tap", "tap_element", "tap_text", "tap_sequence", "double_tap", "long_press", "swipe", "scroll", "type_text", "press_key"
     )
 
     private val protectedSelfPackages = setOf(

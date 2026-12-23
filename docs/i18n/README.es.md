@@ -16,7 +16,7 @@
 
 - **Usa el permiso de Accesibilidad de Android.** Es un acceso potente: puede leer la pantalla y pulsar botones.
 - **Tu pantalla y tu voz van al proveedor de IA que elijas** mientras hay una sesión, y a ningún otro sitio. SkyPilot no tiene servidor.
-- **Las claves gratuitas tienen límites.** Google permite unas 20 solicitudes al día en Gemini Live 1. Después, SkyPilot sigue con Gemini 4 Live.
+- **Las claves gratuitas tienen límites.** Google permite unas 20 solicitudes al día en Gemini Live 1. Después, SkyPilot te avisa y se detiene; puedes elegir Gemini 4 Live en los ajustes.
 - **Play Protect bloquea aplicaciones como esta** cuando se instalan desde un navegador. [Aquí está la solución](../../README.md#install).
 
 ## Qué hace

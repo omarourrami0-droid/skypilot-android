@@ -1,0 +1,140 @@
+"""SkyPilot as an agent for MobileWorld (github.com/Tongyi-MAI/MobileWorld).
+
+MobileWorld usually asks an agent for one action after the other and carries it out itself. SkyPilot does its own looking and touching
+on the phone. So this class gives it the task in the benchmark's own words, reports every step SkyPilot takes (as a "wait", with a
+picture of the screen), and hands its answer over at the end. The benchmark itself is not changed, and it alone decides about success.
+"""
+
+import os
+import queue
+import re
+import subprocess
+import threading
+import time
+
+from loguru import logger
+
+from mobile_world.agents.base import BaseAgent
+from mobile_world.runtime.utils.models import ANSWER, WAIT, JSONAction
+
+PKG = "com.skypilot.agent"
+RECEIVER = f"{PKG}/.testing.TestCommandReceiver"
+SERVICE = f"{PKG}/{PKG}.accessibility.SkyPilotAccessibilityService"
+APK = os.environ.get("SKYPILOT_APK", "/tmp/skypilot.apk")  # inside the container
+MAX_STEPS = int(os.environ.get("SKYPILOT_MAX_STEPS", "50"))
+QUIET_S, SILENT_S, TASK_S = 14, 60, 900
+# The only words added to a task. Many tasks compare the answer with a fixed text.
+ANSWER_RULE = "\n(If this asks for an answer, the result in report_result is only that answer, in the form asked for.)"
+
+
+def container() -> str:
+    names = subprocess.run(["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True).stdout.split()
+    return next(n for n in names if n.startswith("mobile_world"))
+
+
+class SkyPilotAgent(BaseAgent):
+    def __init__(self, model_name=None, llm_base_url=None, api_key=None, env=None, **kwargs):
+        super().__init__()
+        self.live_model = model_name or "GEMINI_LIVE_1"
+        self.key = os.environ.get("GEMINI_API_KEY", "")
+        self.box = container()
+        self.log = None
+
+    def adb(self, *args, timeout=90) -> str:
+        done = subprocess.run(["docker", "exec", self.box, "adb", "-s", "emulator-5554", *args], capture_output=True, timeout=timeout)
+        return (done.stdout + done.stderr).decode("utf-8", "replace")
+
+    def sh(self, command, timeout=60) -> str:
+        return self.adb("shell", command, timeout=timeout)
+
+    def set_up(self) -> None:
+        """Every task starts from a snapshot of the phone without SkyPilot."""
+        out = self.adb("install", "-r", "-g", APK, timeout=240)
+        if "Success" not in out:
+            raise RuntimeError(f"SkyPilot was not installed: {out[-300:]}")
+        self.sh(f"settings put secure enabled_accessibility_services {SERVICE}; settings put secure accessibility_enabled 1; "
+                "settings put global skypilot_allow_recording 1")
+        extras = f"--ez benchmark true --es live_model {self.live_model} --es now {int(time.time() * 1000)}"
+        self.sh(f"am broadcast -n {RECEIVER} {extras} --es key '{self.key}'")
+        for _ in range(20):
+            if SERVICE.split("/")[1] in self.sh("dumpsys accessibility | grep -A3 'Bound services'"):
+                break
+            time.sleep(1)
+        else:
+            logger.warning("The accessibility service is not bound")
+        ready = self.adb("logcat", "-d", "-s", "SkyPilotTest:I")
+        logger.info("SkyPilot: " + (re.findall(r"Benchmark ready.*", ready) or ["setup not confirmed"])[-1])
+
+    def initialize_hook(self, instruction: str) -> None:
+        self.stop_log()
+        self.set_up()
+        self.steps, self.count, self.ended = queue.Queue(), 0, False
+        self.began = self.last = time.time()
+        self.reported, self.verdict, self.trouble = None, None, None
+        self.adb("logcat", "-c")
+        self.log = subprocess.Popen(["docker", "exec", self.box, "adb", "-s", "emulator-5554", "logcat", "-v", "brief", "-s", "SkyPilotService:I",
+                                     "PhoneToolExecutor:I", "LiveInteractionsClient:I", "BidiLiveClient:I"], stdout=subprocess.PIPE)
+        threading.Thread(target=self.read, args=(self.log,), daemon=True).start()
+        self.sh(f"run-as {PKG} rm -rf files/test-trace")
+        words = (instruction + ANSWER_RULE).replace("'", "'\\''")
+        self.sh(f"am start -n {PKG}/.MainActivity >/dev/null; sleep 2; am broadcast -n {RECEIVER} --es say '{words}'")
+
+    def read(self, log) -> None:
+        for raw in log.stdout:
+            line = raw.decode("utf-8", "replace").strip()
+            if m := re.search(r"Executing tool: (.*?)( \[fg=.*)?$", line):
+                self.last = time.time()
+                self.reported = time.time() if m[1].startswith("report_result") else None
+                self.verdict = None
+                self.steps.put(m[1])
+            elif m := re.search(r"Second opinion: done=(\w+)", line):
+                self.verdict, self.last = m[1] == "true", time.time()
+            elif "Daily limit" in line:
+                self.trouble = "daily limit"
+            elif re.search(r"closed: \d+|WS closed|error", line, re.I):
+                logger.info(f"SkyPilot: {line[:200]}")
+
+    def is_over(self) -> bool:
+        now = time.time()
+        if self.reported and (self.verdict or now - max(self.reported, self.last) > QUIET_S):
+            return True
+        return now - self.last > SILENT_S or now - self.began > TASK_S
+
+    def answer(self) -> str:
+        words = self.sh(f"run-as {PKG} cat files/test-trace/words.tsv")
+        rows = [r.split("\t", 2) for r in words.splitlines() if r.count("\t") >= 2]
+        results = [r[2] for r in rows if r[1] == "RESULT"]
+        said = [r[2] for r in rows if r[1] == "SKYPILOT"]
+        return (results or [" ".join(said[-6:])])[-1]
+
+    def predict(self, observation):
+        while True:
+            if self.trouble:
+                # A task the model could not work on is not a failed task: stop here and leave the rest for another day.
+                logger.error(f"Stopping the whole run: {self.trouble}")
+                open(os.environ.get("SKYPILOT_STOPPED", "stopped.txt"), "w").write(self.trouble)
+                os._exit(75)
+            try:
+                step = self.steps.get(timeout=0.5)
+                self.count += 1
+                if self.count >= MAX_STEPS:
+                    return self.finish("step limit")
+                return step, JSONAction(action_type=WAIT)
+            except queue.Empty:
+                if self.is_over():
+                    return self.finish("reported" if self.reported else "silent")
+
+    def finish(self, why: str):
+        text = self.answer()
+        self.sh(f"am broadcast -n {RECEIVER} --ez stop true")
+        time.sleep(1)
+        logger.info(f"SkyPilot ended ({why}) after {self.count} steps and {time.time() - self.began:.0f} s: {text}")
+        return f"{why}: {text}", JSONAction(action_type=ANSWER, text=text)
+
+    def stop_log(self) -> None:
+        if self.log:
+            self.log.terminate()
+            self.log = None
+
+    def reset(self) -> None:
+        self.stop_log()

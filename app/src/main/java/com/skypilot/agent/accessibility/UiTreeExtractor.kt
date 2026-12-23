@@ -26,8 +26,25 @@ data class UiElement(
     val scrollable: Boolean,
     val checked: Boolean?,
     val focused: Boolean,
-    val isPassword: Boolean
+    val isPassword: Boolean,
+    /** The window it belongs to, to know what lies on top of it. */
+    val windowId: Int = -1
 ) {
+    /** The control itself, where a caller needs to ask it again. Not part of what makes two elements equal. */
+    var node: AccessibilityNodeInfo? = null
+
+    /** Asks the control itself, which takes milliseconds where searching the screen takes a tenth of a second. */
+    fun isStillThere(): Boolean {
+        val n = node ?: return false
+        return try {
+            val now = Rect()
+            n.refresh() && n.isVisibleToUser && n.text?.toString()?.trim().orEmpty() == text &&
+                n.contentDescription?.toString()?.trim().orEmpty() == contentDesc && now.also { n.getBoundsInScreen(it) } == boundsPx
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun primaryLabel(): String = when {
         text.isNotBlank() -> text
         contentDesc.isNotBlank() -> contentDesc
@@ -200,6 +217,27 @@ object UiTreeExtractor {
         return sb.toString()
     }
 
+    /**
+     * Where to touch something that lies partly under floating windows, given as left, top, right, bottom: its middle when that
+     * is free, else the middle of the widest free strip, or null when no finger-sized part of it is left.
+     */
+    fun freePoint(target: IntArray, covers: List<IntArray>, minStrip: Int): Pair<Int, Int>? {
+        var free = target
+        repeat(covers.size + 1) {
+            val x = (free[0] + free[2]) / 2
+            val y = (free[1] + free[3]) / 2
+            val c = covers.firstOrNull { x >= it[0] && x < it[2] && y >= it[1] && y < it[3] } ?: return x to y
+            free = listOf(
+                intArrayOf(free[0], free[1], minOf(free[2], c[0]), free[3]),
+                intArrayOf(maxOf(free[0], c[2]), free[1], free[2], free[3]),
+                intArrayOf(free[0], free[1], free[2], minOf(free[3], c[1])),
+                intArrayOf(free[0], maxOf(free[1], c[3]), free[2], free[3])
+            ).maxBy { minOf(it[2] - it[0], it[3] - it[1]) }
+            if (minOf(free[2] - free[0], free[3] - free[1]) < minStrip) return null
+        }
+        return null
+    }
+
     fun clampTapCoords(
         left: Int,
         top: Int,
@@ -362,8 +400,10 @@ object UiTreeExtractor {
                             scrollable = node.isScrollable,
                             checked = if (node.isCheckable) node.isChecked else null,
                             focused = node.isFocused,
-                            isPassword = isSensitiveField
+                            isPassword = isSensitiveField,
+                            windowId = node.windowId
                         )
+                        el.node = node
                         scored.add((bestScore + areaBonus + interactBonus) to el)
                     }
                 }
@@ -382,7 +422,7 @@ object UiTreeExtractor {
                 compareByDescending<Pair<Int, UiElement>> { it.first }
                     .thenBy { it.second.boundsPx.width().toLong() * it.second.boundsPx.height().toLong() }
             )
-            .mapIndexed { idx, (_, el) -> el.copy(id = idx + 1) }
+            .mapIndexed { idx, (_, el) -> el.copy(id = idx + 1).also { it.node = el.node } }
     }
 
     private fun collectVisibleRoots(
@@ -394,6 +434,7 @@ object UiTreeExtractor {
     ): Pair<List<AccessibilityNodeInfo>, String> {
         val roots = ArrayList<AccessibilityNodeInfo>()
         var detectedPkg = ""
+        var systemPkg = ""
         val coveredFullScreen = Rect(0, 0, w, h)
         var opaqueTopAppFound = false
 
@@ -414,8 +455,13 @@ object UiTreeExtractor {
                     continue
                 }
 
-                if (detectedPkg.isEmpty() && pkg.isNotEmpty() && pkg != "com.android.systemui") {
-                    detectedPkg = pkg
+                if (pkg.isNotEmpty() && pkg != "com.android.systemui" && !win.isInPictureInPictureMode) {
+                    // Samsung's edge panel handle lies above every app and belongs to the launcher: it is not the app in front.
+                    if (win.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                        if (detectedPkg.isEmpty()) detectedPkg = pkg
+                    } else if (systemPkg.isEmpty()) {
+                        systemPkg = pkg
+                    }
                 }
                 roots.add(root)
 
@@ -433,7 +479,7 @@ object UiTreeExtractor {
                 roots.add(activeRoot)
             }
         }
-        return roots to detectedPkg
+        return roots to detectedPkg.ifEmpty { systemPkg }
     }
 
     private val otpHintRegex = Regex(
@@ -690,7 +736,8 @@ object UiTreeExtractor {
                         scrollable = scrollable,
                         checked = if (node.isCheckable) node.isChecked else null,
                         focused = node.isFocused,
-                        isPassword = isSensitiveField
+                        isPassword = isSensitiveField,
+                        windowId = node.windowId
                     )
                 )
             }

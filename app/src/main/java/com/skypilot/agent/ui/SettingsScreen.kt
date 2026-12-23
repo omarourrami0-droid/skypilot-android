@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import com.skypilot.agent.config.AiProvider
 import com.skypilot.agent.config.LockType
 import com.skypilot.agent.config.SecurePrefs
+import com.skypilot.agent.control.KnownWays
 import com.skypilot.agent.i18n.AppLanguage
 import com.skypilot.agent.i18n.AppStrings
 import com.skypilot.agent.i18n.FlightDeckStrings
@@ -492,6 +493,21 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+                val ways = remember { KnownWays({ prefs.loadEncryptedBlob(KnownWays.SLOT) }, { prefs.saveEncryptedBlob(KnownWays.SLOT, it) }) }
+                var learned by remember { mutableStateOf(ways.all().size) }
+                if (learned > 0) {
+                    GroupedDivider()
+                    ActionRow(
+                        title = str.learnedTitle,
+                        subtitle = String.format(str.learnedFmt, learned),
+                        onClick = {
+                            haptics.reject()
+                            ways.forget()
+                            learned = 0
+                        },
+                        trailingText = str.learnedForget
+                    )
                 }
             }
 

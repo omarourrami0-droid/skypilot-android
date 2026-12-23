@@ -1,5 +1,6 @@
 package com.skypilot.agent.security
 
+import com.skypilot.agent.BuildConfig
 import okhttp3.CertificatePinner
 import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
@@ -57,7 +58,13 @@ object SecureHttpClient {
         )
         .build()
 
-    fun buildWebSocketClient(): OkHttpClient = OkHttpClient.Builder()
+    /** For benchmarks on an emulator whose clock stands still; set by the debug build's own test code and never read in a release. */
+    @Volatile
+    var testSetup: ((OkHttpClient.Builder) -> Unit)? = null
+
+    private fun builder() = OkHttpClient.Builder().apply { if (BuildConfig.DEBUG) testSetup?.invoke(this) }
+
+    fun buildWebSocketClient(): OkHttpClient = builder()
         .certificatePinner(cloudCertificatePinner)
         .connectionSpecs(listOf(ConnectionSpec.RESTRICTED_TLS, ConnectionSpec.MODERN_TLS))
         .followRedirects(false)
@@ -73,7 +80,7 @@ object SecureHttpClient {
         } else {
             listOf(ConnectionSpec.RESTRICTED_TLS, ConnectionSpec.MODERN_TLS)
         }
-        return OkHttpClient.Builder()
+        return builder()
             .certificatePinner(cloudCertificatePinner)
             .connectionSpecs(specs)
             .followRedirects(false)

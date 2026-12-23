@@ -30,6 +30,18 @@ class TaskDriverTest {
     }
 
     @Test
+    fun `a no from the owner is final and nobody looks for another way around it`() {
+        val d = task(4, "delete the photo")
+        d.onDeclined()
+        assertEquals(Next.Stop, d.onIdle("I will try something else."))
+        assertEquals(Reply.Accepted, d.onReport(false))
+        // It holds for this task only.
+        d.onRequest("open the gallery")
+        d.onAction("open_app", changedScreen = true)
+        assertTrue(d.onReport(false) is Reply.NotYet)
+    }
+
+    @Test
     fun `a finished task is accepted at the first report when there is a judge`() {
         val d = task(6)
         assertEquals(Reply.Accepted, d.onReport(true, hasJudge = true))
@@ -81,6 +93,7 @@ class TaskDriverTest {
         val msg = "Rate limit exceeded for model gemini-live-1 (limit: 20 requests per day on Free Tier). Please retry in 10h21m20s or upgrade"
         assertTrue(SkyPilotForegroundService.isDailyLimit(msg))
         assertEquals((10 * 3600 + 21 * 60 + 20) * 1000L, SkyPilotForegroundService.waitFromMessage(msg))
+        assertEquals("10:21", SkyPilotForegroundService.hoursAndMinutes(SkyPilotForegroundService.waitFromMessage(msg)))
         assertFalse(SkyPilotForegroundService.isDailyLimit("Rate limit exceeded: 5 requests per minute. Please retry in 12s"))
     }
 
@@ -196,5 +209,15 @@ class TaskDriverTest {
         assertEquals("gemini-3.8-flash-lite", com.skypilot.agent.live.ResultJudge.pickFlash("""{"models":[${models.joinToString()}]}"""))
         val answer = """{"candidates":[{"content":{"parts":[{"text":"{\"done\":false,\"missing\":\"not sent\"}"}]}}]}"""
         assertEquals(com.skypilot.agent.live.ResultJudge.Verdict(false, "not sent"), com.skypilot.agent.live.ResultJudge.parse(answer))
+    }
+
+    @Test
+    fun `the wheel of a time picker shows what was typed`() {
+        assertEquals(Match.EXACT, TypedText.compare("16, Minute", "16"))
+        assertEquals(Match.EXACT, TypedText.compare("05 seconds", "5"))
+        assertEquals(Match.EXACT, TypedText.compare("00, Hour", "0"))
+        assertEquals(Match.EXACT, TypedText.compare("35، ثانية", "35"))
+        assertEquals("another number is not what was typed", Match.DIFFERENT, TypedText.compare("01, Minute", "16"))
+        assertEquals("other words were there before", Match.EXTRA, TypedText.compare("16 apples", "16"))
     }
 }

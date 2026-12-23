@@ -1,0 +1,30 @@
+"""Before a key is spent: is the phone what SkyPilot needs, and does the app come up on it?"""
+
+import time
+
+from mobile_world.runtime.client import AndroidEnvClient
+
+from skypilot_agent import PKG, RECEIVER, SkyPilotAgent
+
+env = AndroidEnvClient("http://localhost:6800", "emulator-5554", step_wait_time=0.2)
+env.switch_suite_family("mobile_world")
+print("goal:", env.get_task_goal(task_type="AdjustBrightnessMaximumTask"))
+env.initialize_task(task_name="AdjustBrightnessMaximumTask")
+agent = SkyPilotAgent(env=env)
+agent.key = "not-a-key"  # Google has to answer, and has to refuse it: that proves the connection in spite of the phone's old date
+print(agent.sh("date; getprop ro.build.version.release; wm size; getprop ro.hardware; getprop ro.build.fingerprint"))
+started = time.time()
+agent.set_up()
+print(f"installed and set up in {time.time() - started:.0f} s")
+print(agent.adb("logcat", "-d", "-s", "SkyPilotTest:V", "SkyPilotA11yService:V", "AndroidRuntime:E")[-1500:])
+agent.adb("logcat", "-c")
+agent.sh(f"am start -n {PKG}/.MainActivity >/dev/null; sleep 2; am broadcast -n {RECEIVER} --es say 'Turn the brightness up'")
+time.sleep(15)
+print(agent.sh("dumpsys window | grep mCurrentFocus"))
+log = agent.adb("logcat", "-d", "-v", "brief", "-s", "LiveInteractionsClient:V", "SkyPilotService:I", "SkyPilotTest:V", "AndroidRuntime:E")
+print(log[-3500:])
+agent.sh(f"am broadcast -n {RECEIVER} --ez stop true")
+assert "FATAL EXCEPTION" not in log, "SkyPilot crashed"
+bad = [w for w in ("CertificateException", "CERTIFICATE", "UnknownHost", "Trust anchor") if w in log]
+assert not bad, f"no connection to Google: {bad}"
+print("CHECK DONE")

@@ -34,7 +34,7 @@ class LoopDetector(private val windowSize: Int = 8) {
     private var lastArgs = ""
 
     private val guardedTools = setOf(
-        "tap", "tap_element", "tap_text", "double_tap", "long_press",
+        "tap", "tap_element", "tap_text", "tap_sequence", "double_tap", "long_press",
         "swipe", "scroll", "type_text", "press_key"
     )
 

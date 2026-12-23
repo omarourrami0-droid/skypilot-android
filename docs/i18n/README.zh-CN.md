@@ -16,7 +16,7 @@
 
 - **它使用安卓的无障碍权限。** 这是很高的权限：它可以读取屏幕并点击按钮。
 - **会话进行时，你的屏幕和语音只发送给你选择的 AI 服务商。** SkyPilot 没有自己的服务器。
-- **免费密钥有限额。** Google 对 Gemini Live 1 免费层每天约允许 20 次请求，用完后 SkyPilot 会自动改用 Gemini 4 Live。
+- **免费密钥有限额。** Google 对 Gemini Live 1 免费层每天约允许 20 次请求，用完后 SkyPilot 会提示并停止；你可以在设置中改选 Gemini 4 Live。
 - **从浏览器安装时，Play Protect 会拦截这类应用。** [解决方法见这里](../../README.md#install)。
 
 ## 它能做什么

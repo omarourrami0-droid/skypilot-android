@@ -45,7 +45,7 @@ class ResilienceAndLogicTest {
 
     @Test
     fun selfTamperingBlocksAllProtectedToolsInsideSkyPilotApp() {
-        val protectedTools = listOf("type_text", "tap", "tap_element", "tap_text", "double_tap", "long_press", "swipe", "scroll", "press_key")
+        val protectedTools = listOf("type_text", "tap", "tap_element", "tap_text", "tap_sequence", "double_tap", "long_press", "swipe", "scroll", "press_key")
         val packages = listOf("com.skypilot.agent", "COM.SKYPILOT.AGENT")
         for (pkg in packages) {
             for (tool in protectedTools) {
@@ -368,7 +368,7 @@ class ResilienceAndLogicTest {
 
     @Test
     fun stepSummaryLabelCoversAll38ToolsAcrossLanguages() {
-        assertEquals(45, ToolDefinitions.allTools.size)
+        assertEquals(46, ToolDefinitions.allTools.size)
         val languages = listOf("en", "ar", "fr")
         for (lang in languages) {
             for (tool in ToolDefinitions.allTools) {
@@ -409,7 +409,7 @@ class ResilienceAndLogicTest {
 
     @Test
     fun toolActionLabelCoversAll38ToolsAndSystemFallback() {
-        assertEquals(45, ToolDefinitions.allTools.size)
+        assertEquals(46, ToolDefinitions.allTools.size)
         for (lang in listOf("en", "ar", "fr")) {
             for (tool in ToolDefinitions.allTools) {
                 assertTrue(
@@ -493,7 +493,7 @@ class ResilienceAndLogicTest {
     fun toolDefinitionsAndContactResolverRemainIntact() {
         val expectedToolNames = listOf(
             "see_screen", "read_screen_text", "update_plan", "report_result", "use_skill", "show_me", "create_automation", "list_automations", "delete_automation",
-            "tap_element", "tap_text", "tap", "double_tap", "long_press", "swipe", "scroll", "type_text", "press_key",
+            "tap_element", "tap_text", "tap", "tap_sequence", "double_tap", "long_press", "swipe", "scroll", "type_text", "press_key",
             "resolve_contact", "whatsapp_send", "toggle_setting", "navigate_to", "play_media",
             "calendar_add", "share_screenshot", "read_document", "open_settings_page",
             "open_app", "list_apps", "open_url", "wake_and_unlock", "device_status", "device_control",
@@ -501,10 +501,10 @@ class ResilienceAndLogicTest {
             "read_notifications", "reply_notification", "run_shell", "force_stop_app",
             "wait_seconds", "remember_note", "recall_notes"
         )
-        assertEquals(45, expectedToolNames.size)
+        assertEquals(46, expectedToolNames.size)
         val actualNames = ToolDefinitions.allTools.map { it.name }
-        assertEquals(45, actualNames.size)
-        assertEquals(45, actualNames.toSet().size)
+        assertEquals(46, actualNames.size)
+        assertEquals(46, actualNames.toSet().size)
         assertEquals(expectedToolNames, actualNames)
 
         assertEquals("+212522112233" to "212522112233", ContactResolver.normalizePhone("05 22 11 22 33", "MA", moroccanPlan))

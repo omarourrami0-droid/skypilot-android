@@ -121,6 +121,13 @@ object ToolDefinitions {
             )
         ),
         ToolSpec(
+            name = "tap_sequence",
+            description = "Press 2 to 12 buttons quickly, one after the other, in one step. Use it when all of them are on this screen now and you are sure of each: calculator keys, a number pad, several boxes to tick. Never for a PIN or password. Also for EXACT TIMES: 'Start|wait 3|Stop' presses Stop exactly 3.0 seconds after Start, measured by the phone. Also for controls that fade away: '@500,300|Pause' touches the video and then the button that appears. Not for moving through pages. If a label is missing, nothing is touched. Buttons that send, pay, delete or allow something are refused here.",
+            params = listOf(
+                ToolParam("steps", "string", "Steps separated by '|'. Each is the exact label of a button, a place written @x,y in 0..1000, or 'wait N' with the seconds between two touches. Examples: '3|4|7|×|2|9|=', 'Start|wait 3|Stop'.", required = true)
+            )
+        ),
+        ToolSpec(
             name = "double_tap",
             description = "Perform a rapid double tap at normalized screen coordinates (x, y) in 0..1000.",
             params = listOf(
@@ -363,7 +370,7 @@ object ToolDefinitions {
         ),
         ToolSpec(
             name = "set_timer",
-            description = "Start a countdown timer in the Clock app.",
+            description = "Start a countdown timer in the Clock app. It runs at once. If the user wants a timer that is only set and NOT started, do not use this: open the Clock app and enter the time on its timer page.",
             params = listOf(
                 ToolParam("seconds", "integer", "Timer duration in seconds.", required = true),
                 ToolParam("label", "string", "Optional timer label.")
@@ -573,7 +580,9 @@ object ToolDefinitions {
         uiLanguageCode: String = "en",
         spokenLanguageCode: String = "auto",
         /** Name to description of the skills that belong to no particular app. */
-        skills: Map<String, String> = emptyMap()
+        skills: Map<String, String> = emptyMap(),
+        /** From [com.skypilot.agent.control.KnownWays]; empty when nothing was learned yet. */
+        knownWays: String = ""
     ): String {
         val normalizedUi = uiLanguageCode.trim().lowercase()
         val uiLanguageLabel = when {
@@ -622,7 +631,7 @@ Your selected UI default language is $uiLanguageLabel (use it for `update_plan` 
         val skillBlock = if (skills.isEmpty()) "" else
             skills.entries.joinToString("\n", prefix = "\nSkills (call use_skill with the name when the request fits):\n", postfix = "\n") { "- ${it.key}: ${it.value}" }
 
-        val extra = skillBlock + if (customInstructions.isNotBlank()) "\nOwner custom instructions:\n$customInstructions\n" else ""
+        val extra = skillBlock + knownWays + if (customInstructions.isNotBlank()) "\nOwner custom instructions:\n$customInstructions\n" else ""
 
         return """
 $localizedPersonaHeader
@@ -644,6 +653,8 @@ Execution & Intelligence Strategy (Autonomous, Verified, Zero-Error):
 2. ZERO MIS-TAPS (PRECISION TARGETING):
    - Whenever the target has readable text, a button label, or a board coordinate (e.g. 'Send', 'Play', 'بحث', 'e7', 'e5', 'وزير أبيض'), PREFER `tap_text(text)` — it searches the entire live tree with zero ID drift!
    - When calling `tap_element(id, epoch, expected_label)`, ALWAYS pass BOTH `epoch` AND `expected_label` so SkyPilot self-heals automatically if IDs shifted.
+   - SEVERAL SURE TOUCHES ON ONE SCREEN: enter a whole calculation or phone number with one `tap_sequence` instead of one call per key, then read `now_on_the_screen`: that is what came of it. When the result is there, the task is done: do not clear it and enter it again. In a time picker, tap the number and type the new one instead of swiping the wheel. For steps you know from "Ways that worked" it may cross pages: put 'wait 0.5' before a label that only the touch before it brings up, for example 'Screen timeout|wait 0.5|5 minutes'. Never guess labels you have not seen.
+   - EXACT TIMES: you cannot count seconds yourself. For "stop it after three seconds" send both touches in one `tap_sequence`: 'Start|wait 3|Stop'.
    - For unlabeled icons or game canvas spots, use `tap(x, y)` read from the 0..1000 ruler grid on the fresh screenshot.
 3. VERIFY & SELF-CORRECT AFTER EVERY ACTION: Check `screen_changed` and the fresh screenshot after every tool call. If `screen_changed=false` or the tap hit the wrong target, DO NOT blindly repeat the same call — self-correct immediately using `tap_text`, `tap(x, y)`, scroll, or `press_key("back")`.
    - LEFTOVERS: Apps reopen where they were left. Before entering anything, look for old input (a calculator expression, a filled search box, a half-written draft). Clear old calculator or search input first; never erase a draft without asking.

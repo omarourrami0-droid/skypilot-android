@@ -38,8 +38,10 @@ import com.skypilot.agent.config.TestTrace
 import com.skypilot.agent.control.DocumentAnalyzer
 import com.skypilot.agent.control.InstalledApps
 import com.skypilot.agent.control.InstantCommandRouter
+import com.skypilot.agent.control.KnownWays
 import com.skypilot.agent.control.PhoneToolExecutor
 import com.skypilot.agent.control.SafetyGuard
+import com.skypilot.agent.control.TapSequence
 import com.skypilot.agent.i18n.AppStrings
 import com.skypilot.agent.i18n.AutomationStrings
 import com.skypilot.agent.i18n.DeckCopy
@@ -109,6 +111,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
     private val toolMutex = Mutex()
     private val sessionTransitionLock = Any()
     private val missionLock = Any()
+    private val knownWays by lazy { KnownWays({ prefs.loadEncryptedBlob(KnownWays.SLOT) }, { prefs.saveEncryptedBlob(KnownWays.SLOT, it) }) }
     private val callDedupLock = Any()
     private val processedCallIds = LinkedHashSet<String>()
     private val isStopping = AtomicBoolean(false)
@@ -325,14 +328,17 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             refusalFor = { tool -> taskDriver.refusal(tool, AgentStateStore.userSpokeAtMs) },
             onResultReported = { completed, text, blocker, screen ->
                 reportedResult = completed to text
+                TestTrace.said(if (completed) "RESULT" else "BLOCKED", text)
                 val canJudge = screen != null && canJudge()
                 when (val reply = taskDriver.onReport(completed, blocker, hasJudge = canJudge || screen == null)) {
                     is TaskDriver.Reply.NotYet -> {
                         Log.i(TAG, "Report completed=$completed not accepted yet")
                         reply.instruction
                     }
-                    TaskDriver.Reply.Accepted ->
-                        null.also { if (completed && canJudge && taskDriver.wasRealTask) checkAfterwards(text, screen) }
+                    TaskDriver.Reply.Accepted -> null.also {
+                        if (completed && canJudge && taskDriver.wasRealTask) checkAfterwards(text, screen)
+                        else if (completed) knownWays.learn(taskDriver.title)
+                    }
                 }
             },
             onToolVisualFrameSent = {
@@ -412,33 +418,12 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         return START_NOT_STICKY
     }
 
-    /** Full Duplex accepts speech only, so an unattended run falls back to the text-capable live model. */
-    private fun sessionModel(): LiveModel {
-        val chosen = if (runningAutomation != null && prefs.model == LiveModel.GEMINI_LIVE_DUPLEX_1) LiveModel.GEMINI_LIVE_1 else prefs.model
-        // The free tier allows few requests a day for some models. Until they are back, the one without a daily limit does the work.
-        return if (chosen.provider == AiProvider.GEMINI && prefs.usedUpUntil(chosen.id) > System.currentTimeMillis()) LiveModel.GEMINI_4_LIVE else chosen
-    }
-
-    /** True when the daily allowance of the current model is used up and another one can take over right away. */
-    private fun switchToSpareModel(reason: String): Boolean {
-        val current = sessionModel()
-        if (current.provider != AiProvider.GEMINI || current == LiveModel.GEMINI_4_LIVE || !isDailyLimit(reason)) return false
-        prefs.markUsedUp(current.id, System.currentTimeMillis() + waitFromMessage(reason))
-        val spare = sessionModel()
-        Log.i(TAG, "Daily limit of ${current.id} reached, continuing with ${spare.id}")
-        AgentStateStore.appendLog(LogEntry.Role.SYSTEM, String.format(str().dailyLimitSwitchFmt, current.displayName, spare.displayName))
-        synchronized(sessionTransitionLock) {
-            visionStreamJob?.cancel()
-            visionStreamJob = null
-            reconnectJob?.cancel()
-            reconnectJob = serviceScope.launch {
-                val old = synchronized(sessionTransitionLock) { liveClient.also { liveClient = null } } // its session belongs to the other model
-                old?.disconnect(cleanComplete = false)
-                performReconnect()
-            }
-        }
-        return true
-    }
+    /**
+     * Always the model chosen in the settings, never another one behind the owner's back. The only exception is a run nobody attends:
+     * Full Duplex accepts speech only, so it uses the text-capable live model of the same family.
+     */
+    private fun sessionModel(): LiveModel =
+        if (runningAutomation != null && prefs.model == LiveModel.GEMINI_LIVE_DUPLEX_1) LiveModel.GEMINI_LIVE_1 else prefs.model
 
     private fun startAutomation(automationId: String, attempt: Int) {
         if (liveClient != null || isStopping.get()) {
@@ -649,7 +634,8 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
                 savedMemory = if (prefs.sendMemoryNotesToCloud) prefs.getAllNotes() else emptyMap(),
                 uiLanguageCode = prefs.uiLanguage,
                 spokenLanguageCode = prefs.languageCode,
-                skills = SkillStore(this, prefs).enabled().filter { it.app.isEmpty() }.associate { it.name to it.description }
+                skills = SkillStore(this, prefs).enabled().filter { it.app.isEmpty() }.associate { it.name to it.description },
+                knownWays = if (prefs.sendMemoryNotesToCloud) KnownWays.forPrompt(knownWays.all()) else ""
             ),
             googleSearchEnabled = prefs.googleSearchEnabled,
             proactiveVideo = prefs.proactiveVideo,
@@ -812,6 +798,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             currentMissionPrompt = prompt.trim().take(180)
             currentMissionStartMs = System.currentTimeMillis()
             currentMissionSteps.clear()
+            knownWays.begin()
             reportedResult = null
             lastModelReply = ""
             val running = film?.takeIf { it.open }
@@ -1277,6 +1264,8 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             // Every call gets an answer, even a cancelled one: the APIs reject a turn with a missing result.
             val outcome = finished ?: cancelledOutcome(request)
             taskDriver.onAction(request.name, outcome.resultJson.optBoolean("screen_changed", outcome.resultJson.optBoolean("ok")))
+            if (outcome.resultJson.optBoolean("confirmation_cancelled")) taskDriver.onDeclined()
+            knownWays.onStep(request.name, request.arguments, outcome.resultJson.optBoolean("ok", !outcome.isError), outcome.resultJson.optBoolean("screen_changed"))
             taskDriver.budgetHint()?.let { outcome.resultJson.put("budget", it) }
             val answers = toolResults.finished(outcome)
             run {
@@ -1352,6 +1341,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         serviceScope.launch {
             val verdict = resultJudge.judge(taskDriver.forJudge, claim, screen, taskDriver.lastSteps)
             Log.i(TAG, "Check afterwards: ${if (verdict == null) "none" else "done=${verdict.done}"}")
+            if (verdict?.done == true && taskDriver.endedAt == ending) Log.i(TAG, "Way remembered: ${knownWays.learn(taskDriver.title)}")
             if (verdict == null || verdict.done || verdict.missing.isBlank()) return@launch
             // A new request replaces the old task; noise that is no request must not.
             if (halted.get() || taskDriver.endedAt != ending) return@launch
@@ -1433,8 +1423,13 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
     private fun handleConnectionDrop(reasonOrError: String, isError: Boolean) {
         if (userRequestedStop.get() || isStopping.get()) return
         val safeReason = SecretRedactor.redactErrorMessage(reasonOrError, prefs.allConfiguredSecrets())
-        if (switchToSpareModel(safeReason)) return
         val s = str()
+        if (isDailyLimit(safeReason)) {
+            // Trying again is useless until tomorrow or until there is another key. Say so instead of changing the model.
+            Log.i(TAG, "Daily limit of ${sessionModel().id} reached")
+            failSession(String.format(s.dailyLimitFmt, sessionModel().displayName, hoursAndMinutes(waitFromMessage(safeReason))))
+            return
+        }
         val isFatalAuth = isError && (
             safeReason.contains("API key", ignoreCase = true) ||
                 safeReason.contains("403") ||
@@ -1585,6 +1580,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         val argPreview = when (req.name) {
             "tap_element" -> req.arguments.optString("expected_label").ifBlank { req.arguments.optInt("id").toString() }
             "tap_text" -> req.arguments.optString("text")
+            "tap_sequence" -> TapSequence.preview(req.arguments.optString("steps")).take(40)
             "press_key" -> req.arguments.optString("key")
             "toggle_setting" -> req.arguments.optString("setting")
             "open_app" -> req.arguments.optString("query")
@@ -1807,6 +1803,9 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             val (h, min, sec) = (1..3).map { m?.groupValues?.get(it)?.toLongOrNull() ?: 0L }
             return ((h * 3600 + min * 60 + sec) * 1000L).takeIf { it > 0 } ?: 3_600_000L
         }
+
+        /** "10:21" for ten hours and twenty-one minutes: readable in every language. */
+        fun hoursAndMinutes(ms: Long): String = "%d:%02d".format(java.util.Locale.US, ms / 3_600_000, ms / 60_000 % 60)
 
         private const val TAG = "SkyPilotService"
         private const val NOTIF_ID = 4091

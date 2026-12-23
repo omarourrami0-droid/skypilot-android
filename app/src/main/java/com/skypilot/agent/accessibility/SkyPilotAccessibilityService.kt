@@ -15,6 +15,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -98,6 +99,30 @@ class SkyPilotAccessibilityService : AccessibilityService() {
     var lastSnapshot: ScreenSnapshot? = null
         private set
 
+    /** When an app last said that one of its controls was pressed (uptime). Not every app says so. */
+    @Volatile
+    var lastClickSeenAt: Long = 0L
+        private set
+
+    /** When a window last came up (uptime). */
+    @Volatile
+    private var lastWindowOpenedAt: Long = 0L
+
+    /**
+     * A window that slides in reports its buttons where they will end up, so a touch during the slide lands beside them:
+     * "C" of a calculator once hit the key next to it.
+     */
+    private suspend fun awaitWindowAtRest() = delay(lastWindowOpenedAt + WINDOW_SLIDE_MS - SystemClock.uptimeMillis())
+
+    /** When anything on the screen last changed (uptime). */
+    @Volatile
+    var lastChangeSeenAt: Long = 0L
+        private set
+
+    /** The app windows on the screen now, to notice that a dialog came up. */
+    fun appWindowIds(): Set<Int> =
+        try { windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.map { it.id }.toSet() } catch (_: Throwable) { emptySet() }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -112,6 +137,8 @@ class SkyPilotAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString().orEmpty()
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && pkg != packageName) lastClickSeenAt = event.eventTime
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && pkg != packageName) lastChangeSeenAt = event.eventTime
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
             event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
@@ -121,6 +148,7 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         }
         if (pkg.isNotEmpty() && pkg != packageName) {
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                lastWindowOpenedAt = event.eventTime
                 lastForegroundPackage = pkg
             }
             lastScreenChangeAtMs = System.currentTimeMillis()
@@ -131,7 +159,8 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         val winList = try { windows } catch (_: Throwable) { null }
         val appPkg = winList
             ?.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-            ?.sortedByDescending { it.layer }
+            // A small video on top is not the app somebody works in; it only counts when there is nothing else.
+            ?.sortedWith(compareBy<AccessibilityWindowInfo> { it.isInPictureInPictureMode }.thenByDescending { it.layer })
             ?.firstNotNullOfOrNull { win ->
                 try {
                     win.root?.packageName?.toString()?.takeIf { it.isNotBlank() }
@@ -318,6 +347,27 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         snapshotCache[snap.epoch] = snap
         lastSnapshot = snap
         return snap
+    }
+
+    /** Small video windows that lie on top of everything else, by window id. */
+    fun floatingWindows(): Map<Int, Rect> = try {
+        windows.filter { it.isInPictureInPictureMode }.associate { w -> w.id to Rect().also { w.getBoundsInScreen(it) } }
+    } catch (_: IllegalStateException) {
+        emptyMap()
+    }
+
+    /** A place on [el] that a touch really reaches, or null when a floating window hides it. */
+    fun touchPoint(el: UiElement): Pair<Int, Int>? {
+        val (w, h) = getScreenDimensions()
+        val middle = el.safeTapPoint(w, h)
+        val covers = floatingWindows().filterKeys { it != el.windowId }.values
+        if (covers.none { it.contains(middle.first, middle.second) }) return middle
+        val b = el.boundsPx
+        return UiTreeExtractor.freePoint(
+            intArrayOf(b.left.coerceAtLeast(0), b.top.coerceAtLeast(0), b.right.coerceAtMost(w), b.bottom.coerceAtMost(h)),
+            covers.map { intArrayOf(it.left, it.top, it.right, it.bottom) },
+            minStrip = (MIN_FREE_STRIP_DP * resources.displayMetrics.density).toInt()
+        )
     }
 
     /** Where the on-screen keyboard is, or null while it is closed. */
@@ -682,9 +732,27 @@ class SkyPilotAccessibilityService : AccessibilityService() {
     }
 
     suspend fun tapPx(x: Float, y: Float, durationMs: Long = 60L): Boolean {
+        awaitWindowAtRest()
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(30L, 4000L))
         return dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke).build())
+    }
+
+    /**
+     * A short touch at the uptime [at], or now if that has passed. Everything slow is done beforehand, so that only the touch
+     * itself is left when the moment comes. Returns when it was handed to Android, or null if Android refused it.
+     */
+    suspend fun tapAt(x: Float, y: Float, at: Long): Long? {
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, 0L, 45L)).build()
+        if (at == 0L) awaitWindowAtRest() else delay(at - SystemClock.uptimeMillis() - 120L)
+        return pastOwnWindows {
+            delay(at - SystemClock.uptimeMillis() - 5L)
+            @Suppress("ControlFlowWithEmptyBody")
+            while (SystemClock.uptimeMillis() < at) { /* the last few milliseconds: a delay may come back late */ }
+            val sent = SystemClock.uptimeMillis()
+            if (dispatch(gesture)) sent else null
+        }
     }
 
     suspend fun doubleTapPx(x: Float, y: Float): Boolean {
@@ -793,8 +861,13 @@ class SkyPilotAccessibilityService : AccessibilityService() {
             delay(40)
             val now = System.currentTimeMillis()
             val last = lastScreenChangeAtMs
-            if (now - from >= capMs) return
-            if (last < from) { if (now - from >= firstMs) return } else if (now - last >= quietMs) return
+            val end = when {
+                now - from >= capMs -> "still moving"
+                last < from -> if (now - from >= firstMs) "nothing changed" else null
+                else -> if (now - last >= quietMs) "quiet" else null
+            } ?: continue
+            Log.i("PhoneToolExecutor", "Settled after ${now - from}ms: $end")
+            return
         }
     }
 
@@ -1127,6 +1200,32 @@ class SkyPilotAccessibilityService : AccessibilityService() {
 
     /** Sets a slider whose name or id contains one of [names] to [fraction] of its range. */
     fun moveSlider(names: List<String>, fraction: Float): Boolean {
+        val slider = findSlider(names) ?: return false
+        val range = slider.rangeInfo ?: return false
+        val value = range.min + (range.max - range.min) * fraction.coerceIn(0f, 1f)
+        val args = Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, value) }
+        return slider.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, args)
+    }
+
+    /** Where the slider stands, from 0 to 1. */
+    fun sliderPosition(names: List<String>): Float? {
+        val range = findSlider(names)?.rangeInfo ?: return null
+        return if (range.max > range.min) (range.current - range.min) / (range.max - range.min) else null
+    }
+
+    /** The same with a finger: from where the slider stands now to [fraction]. */
+    suspend fun dragSlider(names: List<String>, fraction: Float): Boolean {
+        val slider = findSlider(names) ?: return false
+        val box = Rect().also { slider.getBoundsInScreen(it) }
+        if (box.width() < 50) return false
+        val now = sliderPosition(names) ?: 0.5f
+        fun x(part: Float) = (box.left + box.width() * part).coerceIn(box.left + 4f, box.right - 4f)
+        // An end is reached safely only by going past it.
+        val end = when { fraction >= 0.98f -> getScreenDimensions().first - 3f; fraction <= 0.02f -> 3f; else -> x(fraction) }
+        return swipePx(x(now.coerceIn(0f, 1f)), box.exactCenterY(), end, box.exactCenterY(), 450L)
+    }
+
+    private fun findSlider(names: List<String>): AccessibilityNodeInfo? {
         fun find(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
             if (depth > 40 || !node.isVisibleToUser) return null
             val called = "${node.contentDescription} ${node.text} ${node.viewIdResourceName}"
@@ -1134,11 +1233,7 @@ class SkyPilotAccessibilityService : AccessibilityService() {
             for (i in 0 until node.childCount) node.getChild(i)?.let { find(it, depth + 1) }?.let { return it }
             return null
         }
-        val slider = windows.firstNotNullOfOrNull { w -> w.root?.let { find(it, 0) } } ?: return false
-        val range = slider.rangeInfo ?: return false
-        val value = range.min + (range.max - range.min) * fraction.coerceIn(0f, 1f)
-        val args = Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, value) }
-        return slider.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, args)
+        return windows.firstNotNullOfOrNull { w -> w.root?.let { find(it, 0) } }
     }
 
     fun performSystemKey(key: String): Boolean = when (key.lowercase()) {
@@ -1158,6 +1253,10 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         var overlayYield: ((Boolean) -> Unit)? = null
 
         private const val TAG = "SkyPilotA11y"
+
+        /** The narrowest uncovered part of a button that is still worth touching. */
+        private const val WINDOW_SLIDE_MS = 450L
+        private const val MIN_FREE_STRIP_DP = 20f
 
         @Volatile
         var instance: SkyPilotAccessibilityService? = null

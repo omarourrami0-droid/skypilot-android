@@ -17,6 +17,7 @@ import com.skypilot.agent.service.SkyPilotForegroundService
 class TestCommandReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext
+        if (intent.hasExtra("benchmark")) Benchmark.prepare(app, intent)
         intent.getStringExtra("model")?.let { SecurePrefs(app).model = LiveModel.valueOf(it) }
         if (intent.getBooleanExtra("token", false)) Log.i("SkyPilotTest", "token=${ComputerAccessService.token(SecurePrefs(app))}")
         if (intent.hasExtra("computer")) {

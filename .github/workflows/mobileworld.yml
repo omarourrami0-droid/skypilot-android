@@ -1,0 +1,90 @@
+name: MobileWorld benchmark
+
+# Runs only for the owner, from the "benchmark" branch: GitHub gives secrets to nobody else's pull request.
+on:
+  push:
+    branches: [ benchmark ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobileworld
+  cancel-in-progress: true
+
+env:
+  MOBILEWORLD_COMMIT: 037938836d96cde6923da7052f1b529e2e5eb451
+  LIVE_MODEL: GEMINI_LIVE_1
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Make room for the 10 GB image and allow KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          df -h / ; ls -l /dev/kvm ; nproc ; free -g
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build SkyPilot and fetch MobileWorld at the same time
+        run: |
+          (docker pull -q ghcr.io/tongyi-mai/mobile_world:latest > pull.log 2>&1; echo "pull exit $?" >> pull.log) &
+          chmod +x gradlew && ./gradlew assembleDebug --no-daemon --console=plain -q
+          git clone -q https://github.com/Tongyi-MAI/MobileWorld.git ~/mw && git -C ~/mw checkout -q "$MOBILEWORLD_COMMIT"
+          pip install -q uv && cd ~/mw && cp .env.example .env && uv sync -q
+          wait; cat "$GITHUB_WORKSPACE/pull.log"; docker images --digests | head -5; df -h /
+
+      - name: Start the phone
+        run: |
+          cd ~/mw && uv run mw env run --count 1
+          for i in $(seq 1 60); do curl -sf http://localhost:6800/health && break; sleep 10; done; echo
+          BOX=$(docker ps --format '{{.Names}}' | grep mobile_world | head -1); echo "BOX=$BOX" >> "$GITHUB_ENV"
+          docker cp "$GITHUB_WORKSPACE/app/build/outputs/apk/debug/app-debug.apk" "$BOX":/tmp/skypilot.apk
+          docker exec "$BOX" adb devices
+
+      - name: Check the phone and SkyPilot on it, without a key
+        run: |
+          cp tools/mobileworld/skypilot_agent.py tools/mobileworld/check.py ~/mw/
+          cd ~/mw && uv run python check.py
+
+      - name: Run the tasks
+        id: run
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SKYPILOT_STOPPED: /home/runner/mw/stopped.txt
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then echo "::warning::There is no GEMINI_API_KEY secret yet, so no task was run."; exit 0; fi
+          TASKS=$(grep -vE '^\s*(#|$)' tools/mobileworld/tasks.txt | paste -sd, -)
+          cd ~/mw && uv run mw eval --agent_type ./skypilot_agent.py --model_name "$LIVE_MODEL" --task "${TASKS:-ALL}" \
+            --max_round 50 --step_wait_time 0.2 --auto-retry 0 --log_file_root traj_logs/skypilot || echo "eval ended with $?"
+          [ ! -f stopped.txt ] || echo "::warning::Stopped early: $(cat stopped.txt)"
+
+      - name: Take the key out of every file that is kept
+        if: always()
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          mkdir -p ~/mw/traj_logs; docker exec "$BOX" cat /var/log/server.log > ~/mw/traj_logs/server.log 2>/dev/null || true
+          if [ -n "$GEMINI_API_KEY" ]; then
+            grep -rlF -- "$GEMINI_API_KEY" ~/mw/traj_logs | while read -r f; do KEY="$GEMINI_API_KEY" perl -pi -e 's/\Q$ENV{KEY}\E/[key]/g' "$f"; done
+            if grep -rqF -- "$GEMINI_API_KEY" ~/mw/traj_logs; then echo "key still present"; rm -rf ~/mw/traj_logs; exit 1; fi
+          fi
+          cd ~/mw && find traj_logs -name result.txt | sort | while read -r f; do echo "$(basename "$(dirname "$f")"): $(tr '\n' ' ' < "$f")"; done | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mobileworld-${{ github.run_number }}
+          path: ~/mw/traj_logs
+          retention-days: 30
+          if-no-files-found: ignore

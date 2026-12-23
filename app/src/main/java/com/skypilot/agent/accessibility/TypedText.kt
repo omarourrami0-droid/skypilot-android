@@ -9,11 +9,15 @@ object TypedText {
         val b = tidy(wanted)
         return when {
             a == b -> Match.EXACT
+            // The wheels of a time picker say "16, Minute" while they show 16.
+            b.isNotEmpty() && b.all { it.isDigit() } && unit.find(a)?.groupValues?.get(1)?.trimStart('0') == b.trimStart('0') -> Match.EXACT
             core(b).isNotEmpty() && core(a) == core(b) -> Match.REFORMATTED // phone numbers, cards, capitals
             b.isNotEmpty() && a.contains(b) -> Match.EXTRA
             else -> Match.DIFFERENT
         }
     }
+
+    private val unit = Regex("^(\\d+)\\s*[,،]?\\s*(?:hours?|minutes?|seconds?|h|min|sec|ساعة|ساعات|دقيقة|دقائق|ثانية|ثوان|ثوانٍ|heures?|secondes?)$", RegexOption.IGNORE_CASE)
 
     private val placeholders = setOf(
         "message", "message yourself", "type a message", "write a message", "text message", "search", "aa",

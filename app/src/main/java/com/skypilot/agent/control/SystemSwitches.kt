@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import com.skypilot.agent.accessibility.SkyPilotAccessibilityService
 import kotlinx.coroutines.delay
 
@@ -61,11 +62,18 @@ object SystemSwitches {
         if (!a11y.performSystemKey("quick_settings")) return false
         delay(700)
         a11y.settle()
-        val moved = a11y.moveSlider(brightnessNames, percent / 100f)
-        delay(500)
+        // Asked for what it already is: nothing will change, and that is right.
+        val already = a11y.sliderPosition(brightnessNames)?.let { kotlin.math.abs(it - percent / 100f) < 0.02f } == true
+        fun there(now: Int) = percent >= 98 && now >= 250 || percent <= 2 && now <= 5 || percent in 3..97 && (now != before || already)
+        val asked = a11y.moveSlider(brightnessNames, percent / 100f)
+        if (asked) for (i in 0 until 5) { delay(100); if (there(level())) break }
+        // Some sliders take the value without passing it on, or stop short of the end; a finger always works.
+        val dragged = !there(level()) && a11y.dragSlider(brightnessNames, percent / 100f)
+        if (dragged) for (i in 0 until 6) { delay(100); if (there(level())) break }
         val after = level()
+        Log.i("PhoneToolExecutor", "Brightness $percent%: $before -> $after, asked=$asked dragged=$dragged")
         closePanel(a11y)
-        return moved && (after != before || percent >= 98 && after >= 250 || percent <= 6 && after <= 10)
+        return there(after)
     }
 
     private val brightnessNames = listOf("brightness", "سطوع", "luminosité")

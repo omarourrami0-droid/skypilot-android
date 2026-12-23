@@ -216,8 +216,8 @@ class ComputerAccessService : Service() {
          * clipboard, documents, contacts, notes, messages, calls and automations.
          */
         val ALLOWED = setOf(
-            "see_screen", "read_screen_text", "tap_element", "tap_text", "tap", "double_tap", "long_press", "swipe", "scroll", "type_text",
-            "press_key", "open_app", "open_url", "open_settings_page", "list_apps", "toggle_setting", "device_status", "wait_seconds", "show_me"
+            "see_screen", "read_screen_text", "tap_element", "tap_text", "tap", "tap_sequence", "double_tap", "long_press", "swipe", "scroll",
+            "type_text", "press_key", "open_app", "open_url", "open_settings_page", "list_apps", "toggle_setting", "device_status", "wait_seconds", "show_me"
         )
 
         fun tools(): JSONArray = JSONArray().apply {

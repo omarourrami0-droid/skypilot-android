@@ -44,6 +44,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     private var promises = 0
     private var startedAtMs = 0L
     private var hintedAt = 0
+    private var declined = false
     private val history = ArrayDeque<String>()
 
     /** The last steps, for the judge and after a lost connection. */
@@ -100,6 +101,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         promises = 0
         startedAtMs = now()
         hintedAt = 0
+        declined = false
         if (!continues) history.clear()
         return continues
     }
@@ -113,6 +115,12 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         if (changedScreen) silentTurns = 0
         history.addLast("$tool${if (changedScreen) "" else " (screen did not change)"}")
         while (history.size > 14) history.removeFirst()
+    }
+
+    /** The owner said no, or did not answer. From now on nothing may push the model to try the same thing another way. */
+    @Synchronized
+    fun onDeclined() {
+        declined = true
     }
 
     /** The user stopped the task or took the phone over. */
@@ -164,7 +172,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     fun onReport(completed: Boolean, blocker: String? = null, hasJudge: Boolean = false): Reply {
         if (closed || actions == 0) return accept()
         if (!completed) {
-            if (otherWays++ >= MAX_OTHER_WAYS) return accept()
+            if (declined || otherWays++ >= MAX_OTHER_WAYS) return accept()
             return Reply.NotYet(
                 "Do not give up yet. The user asked: \"$request\". Look at this fresh screen and take a route you have not tried " +
                     "(the app's own search, scrolling, back, a menu, tapping by coordinates from the picture). " +
@@ -203,7 +211,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
 
     @Synchronized
     fun onIdle(lastReply: String): Next {
-        if (closed) return Next.Stop
+        if (closed || declined) return Next.Stop
         val reply = lastReply.trim()
         if (actions == 0) {
             // "Sure, I will open it" and then nothing: one reminder to really do it.
@@ -246,7 +254,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         private const val SPOKE_JUST_BEFORE_MS = 3_000L
 
         val TOUCHING_TOOLS = setOf(
-            "tap", "tap_element", "tap_text", "double_tap", "long_press", "swipe", "scroll", "type_text", "press_key",
+            "tap", "tap_element", "tap_text", "tap_sequence", "double_tap", "long_press", "swipe", "scroll", "type_text", "press_key",
             "open_app", "open_url", "open_settings_page", "navigate_to", "play_media", "toggle_setting", "whatsapp_send",
             "send_sms", "reply_notification", "calendar_add", "share_screenshot"
         )

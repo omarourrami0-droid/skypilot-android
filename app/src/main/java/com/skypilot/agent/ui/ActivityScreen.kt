@@ -45,12 +45,15 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -392,24 +395,54 @@ private fun MissionPage(mission: MissionRecord, copy: DeckCopy, actions: SkyPilo
     }
 }
 
-/** The film of the mission, with the system's own play and seek controls. */
+/** Dark in both themes: films begin with a page in the app's light green. */
+private val FILM_BUTTON = Color(0xE614181A)
+
+/** The film of the mission: a touch on it plays or pauses, the line below moves through it. */
 @Composable
 private fun FilmPlayer(film: java.io.File, startAtMs: Int, shareLabel: String, onShare: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    androidx.compose.ui.viewinterop.AndroidView(
-        factory = { ctx ->
-            android.widget.VideoView(ctx).apply {
-                val controls = android.widget.MediaController(ctx)
-                controls.setAnchorView(this)
-                setMediaController(controls)
-                setVideoPath(film.path)
-                setOnPreparedListener { seekTo(startAtMs.coerceAtLeast(1)) } // the moment this task began
-                setOnClickListener { if (isPlaying) pause() else start() }
+    var player by remember(film) { mutableStateOf<android.widget.VideoView?>(null) }
+    var playing by remember(film) { mutableStateOf(false) }
+    var at by remember(film) { mutableStateOf(0f) }
+    var length by remember(film) { mutableStateOf(1f) }
+    LaunchedEffect(player) {
+        while (true) {
+            player?.let { v ->
+                playing = v.isPlaying
+                if (v.duration > 0) { length = v.duration.toFloat(); at = v.currentPosition.toFloat().coerceIn(0f, length) }
             }
-        },
-        onRelease = { it.stopPlayback() },
-        modifier = Modifier.padding(top = 20.dp).fillMaxWidth().height(520.dp).clip(RoundedCornerShape(18.dp))
+            kotlinx.coroutines.delay(200)
+        }
+    }
+    // The system's own controls lay over the buttons at the bottom of this page.
+    Slider(
+        value = at, valueRange = 0f..length, onValueChange = { at = it; player?.seekTo(it.toInt()) },
+        colors = SliderDefaults.colors(thumbColor = scheme.primary, activeTrackColor = scheme.primary),
+        modifier = Modifier.padding(top = 12.dp).fillMaxWidth()
     )
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().height(520.dp).clip(RoundedCornerShape(18.dp))) {
+        androidx.compose.ui.viewinterop.AndroidView(
+            factory = { ctx ->
+                android.widget.VideoView(ctx).apply {
+                    // Otherwise the first touch only moves the focus here and plays nothing.
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    setVideoPath(film.path)
+                    setOnPreparedListener { seekTo(startAtMs.coerceAtLeast(1)) } // the moment this task began
+                    setOnClickListener { if (isPlaying) pause() else start() }
+                    player = this
+                }
+            },
+            onRelease = { player = null; it.stopPlayback() },
+            modifier = Modifier.fillMaxSize()
+        )
+        if (!playing) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(76.dp).clip(CircleShape).background(FILM_BUTTON).clickable { player?.start() }) {
+                Icon(Icons.Rounded.PlayArrow, "Play", tint = Color.White, modifier = Modifier.size(44.dp))
+            }
+        }
+    }
     TextButton(onClick = onShare) { Text(shareLabel, color = scheme.onBackground) }
 }
 

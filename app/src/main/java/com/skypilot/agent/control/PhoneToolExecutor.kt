@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PersistableBundle
+import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.provider.Settings
@@ -52,7 +53,11 @@ import com.skypilot.agent.skills.Skill
 import com.skypilot.agent.skills.SkillStore
 import com.skypilot.agent.storage.MissionHistoryStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -102,12 +107,14 @@ class PhoneToolExecutor(
     fun resetSessionGuards() {
         skills = SkillStore(context, prefs).enabled()
         skillGiven.clear()
+        sequencesDone.clear()
         loopDetector.reset()
         lastDeliveredSnap = null
     }
 
     fun resetLoopGuard() {
         loopDetector.reset()
+        sequencesDone.clear()
         replans = 0
     }
 
@@ -251,6 +258,7 @@ class PhoneToolExecutor(
                 "tap_element" -> handleTapElement(request)
                 "tap_text" -> handleTapText(request)
                 "tap" -> handleTap(request)
+                "tap_sequence" -> handleTapSequence(request)
                 "double_tap" -> handleDoubleTap(request)
                 "long_press" -> handleLongPress(request)
                 "swipe" -> handleSwipe(request)
@@ -346,6 +354,11 @@ class PhoneToolExecutor(
         // Said outright: a fast model once reported the answer it expected while the calculator showed another one.
         snap.typedInput()?.let { screen.put("input_field_shows", it) }
         if (SkyPilotAccessibilityService.instance?.keyboardBounds() != null) screen.put("keyboard_open", true)
+        SkyPilotAccessibilityService.instance?.floatingWindows()?.values?.firstOrNull()?.let { r ->
+            val x = { px: Int -> px * 1000 / snap.screenWidth.coerceAtLeast(1) }
+            val y = { px: Int -> px * 1000 / snap.screenHeight.coerceAtLeast(1) }
+            screen.put("floating_window", "A small video window covers x ${x(r.left)}-${x(r.right)}, y ${y(r.top)}-${y(r.bottom)}. It belongs to the owner: leave it, or drag it by its middle if it hides something you need.")
+        }
         if (snap.controlsUnreadable()) {
             screen.put(
                 "controls_unreadable",
@@ -528,6 +541,30 @@ class PhoneToolExecutor(
         return confirmOrNull(req, decision)
     }
 
+    private val shots = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** The picture of a screen that has just come to rest, already on its way while the controls are being read. */
+    @Volatile
+    private var earlyShot: Pair<Long, Deferred<android.graphics.Bitmap?>>? = null
+
+    private suspend fun settleAndShoot(a11y: SkyPilotAccessibilityService) {
+        a11y.settle()
+        takeEarlyShot(maxAgeMs = 0L)
+        if (isPrivacyShieldActive(a11y).first) return
+        earlyShot = SystemClock.uptimeMillis() to shots.async { a11y.captureScreenSmart(onHudHideForCapture) }
+    }
+
+    /** Hands the early picture out once. One that is too old shows another moment, so it is thrown away. */
+    private suspend fun takeEarlyShot(maxAgeMs: Long = 450L): android.graphics.Bitmap? {
+        val (at, shot) = earlyShot ?: return null
+        earlyShot = null
+        val fresh = SystemClock.uptimeMillis() - at <= maxAgeMs
+        val picture = shot.await()
+        if (fresh) return picture
+        picture?.recycle()
+        return null
+    }
+
     /**
      * Captures a fresh, flicker-free annotated JPEG immediately after a visual tool executes,
      * so the model ALWAYS sees the actual result of every tap, swipe, typing, or app launch.
@@ -536,9 +573,12 @@ class PhoneToolExecutor(
     private suspend fun capturePostActionFrame(snap: ScreenSnapshot?): ByteArray? {
         if (!unlockManager.isScreenOn()) return null
         val a11y = SkyPilotAccessibilityService.instance
-        if (isPrivacyShieldActive(a11y).first) return null
+        if (isPrivacyShieldActive(a11y).first) {
+            takeEarlyShot()?.recycle()
+            return null
+        }
         val jpeg = withTimeoutOrNull(1_800L) {
-            val bmp = a11y?.captureScreenSmart(onHudHideForCapture) ?: run {
+            val bmp = takeEarlyShot() ?: a11y?.captureScreenSmart(onHudHideForCapture) ?: run {
                 if (!ShizukuBridge.isReady()) return@withTimeoutOrNull null
                 onHudHideForCapture(true)
                 delay(35)
@@ -857,7 +897,7 @@ class PhoneToolExecutor(
 
         enforceTapTargetConfirmation(req, el.primaryLabel(), el.viewId, a11y)?.let { return it }
 
-        val (cx, cy) = el.safeTapPoint(snap.screenWidth, snap.screenHeight)
+        val (cx, cy) = a11y.touchPoint(el) ?: return hiddenOutcome(req, a11y, el)
 
         // Pre-Tap visual aiming reticle (140ms) before touching
         if (prefs.aimReticleEnabled) {
@@ -871,7 +911,7 @@ class PhoneToolExecutor(
             a11y.tapPx(cx.toFloat(), cy.toFloat(), if (longPress) 750L else 60L)
         }
 
-        a11y.settle()
+        settleAndShoot(a11y)
         var afterSnap = a11y.extractSnapshot()
         var changed = afterSnap.structuralHash != snap.structuralHash
         var usedFallbackClick = false
@@ -882,6 +922,7 @@ class PhoneToolExecutor(
                 usedFallbackClick = true
                 ok = true
                 delay(260)
+                takeEarlyShot(maxAgeMs = 0L)?.recycle()
                 afterSnap = a11y.extractSnapshot()
                 changed = afterSnap.structuralHash != snap.structuralHash
             }
@@ -917,6 +958,24 @@ class PhoneToolExecutor(
                 .put("screenshot_attached", postJpeg != null)
                 .put("screen_now", payload),
             postJpeg
+        )
+    }
+
+    /** Touching it anyway would press the floating window: a video once swallowed a "3" and an "=" of a calculation. */
+    private suspend fun hiddenOutcome(req: ToolCallRequest, a11y: SkyPilotAccessibilityService, el: UiElement): ToolCallOutcome {
+        val fresh = a11y.extractSnapshot()
+        val jpeg = capturePostActionFrame(fresh)
+        lastDeliveredSnap = fresh
+        return ToolCallOutcome(
+            callId = req.callId,
+            name = req.name,
+            isError = true,
+            inlineJpegBytes = jpeg,
+            resultJson = JSONObject()
+                .put("ok", false)
+                .put("error", "'${el.primaryLabel()}' is hidden by a floating window, so nothing was touched. ${TapSequence.MOVE_IT}")
+                .put("screenshot_attached", jpeg != null)
+                .put("screen_now", screenPayload(fresh, diff = false))
         )
     }
 
@@ -969,8 +1028,7 @@ class PhoneToolExecutor(
 
         val el = matches.getOrElse(occurrence) { matches.first() }
         enforceTapTargetConfirmation(req, el.primaryLabel(), el.viewId, a11y)?.let { return it }
-        val (screenW, screenH) = a11y.getScreenDimensions()
-        val (cx, cy) = el.safeTapPoint(screenW, screenH)
+        val (cx, cy) = a11y.touchPoint(el) ?: return hiddenOutcome(req, a11y, el)
 
         if (prefs.aimReticleEnabled) {
             onPreTapAim(cx.toFloat(), cy.toFloat(), el.primaryLabel())
@@ -983,7 +1041,7 @@ class PhoneToolExecutor(
             a11y.tapPx(cx.toFloat(), cy.toFloat(), if (longPress) 750L else 60L)
         }
 
-        a11y.settle()
+        settleAndShoot(a11y)
         var afterSnap = a11y.extractSnapshot()
         var changed = afterSnap.structuralHash != beforeSnap.structuralHash
         var usedFallbackClick = false
@@ -993,6 +1051,7 @@ class PhoneToolExecutor(
                 usedFallbackClick = true
                 ok = true
                 delay(260)
+                takeEarlyShot(maxAgeMs = 0L)?.recycle()
                 afterSnap = a11y.extractSnapshot()
                 changed = afterSnap.structuralHash != beforeSnap.structuralHash
             }
@@ -1055,7 +1114,7 @@ class PhoneToolExecutor(
             else -> a11y.tapPx(xPx.toFloat(), yPx.toFloat())
         }
 
-        a11y.settle()
+        settleAndShoot(a11y)
         val afterSnap = a11y.extractSnapshot()
         val changed = afterSnap.structuralHash != beforeHash
         val postJpeg = capturePostActionFrame(afterSnap)
@@ -1084,6 +1143,127 @@ class PhoneToolExecutor(
         )
     }
 
+    /** What each row of touches of this task brought up, to notice when the same one is entered again. */
+    private val sequencesDone = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
+    private fun labelsIn(screen: JSONObject): List<String> {
+        val shown = screen.optJSONArray("elements") ?: return emptyList()
+        return (0 until shown.length()).mapNotNull { shown.optJSONObject(it)?.optString("label")?.trim()?.takeIf(String::isNotEmpty) }
+    }
+
+    private suspend fun handleTapSequence(req: ToolCallRequest): ToolCallOutcome {
+        val a11y = SkyPilotAccessibilityService.instance
+            ?: return errorOutcome(req, "Accessibility service is not enabled.")
+        val raw = req.arguments.optString("steps")
+        val parsed = TapSequence.parse(raw)
+        parsed.problem?.let { return errorOutcome(req, it) }
+        val before = a11y.extractSnapshot()
+        var lookingMs = 0L
+        val hands = object : TapSequence.Hands {
+            override fun app(): String =
+                if (isPrivacyShieldActive(a11y).first) "" else a11y.refreshTrueForegroundPackage()
+
+            override fun find(step: TapSequence.Step): TapSequence.Target? {
+                val from = System.currentTimeMillis()
+                return locate(step).also { lookingMs += System.currentTimeMillis() - from }
+            }
+
+            private val known = HashMap<TapSequence.Step, UiElement>()
+            private var windowsThen = emptySet<Int>()
+
+            private fun locate(step: TapSequence.Step): TapSequence.Target? = when (step) {
+                is TapSequence.Step.Label -> {
+                    val windowsNow = a11y.appWindowIds()
+                    if (windowsNow != windowsThen) known.clear()
+                    windowsThen = windowsNow
+                    // Only the whole label or a whole word of it: a near match may do for one touch, not for a row of them.
+                    val el = known[step]?.takeIf { it.isStillThere() } ?: a11y.findElementsByText(step.text, exact = true).firstOrNull()
+                        ?: a11y.findElementsByText(step.text).firstOrNull { el ->
+                            maxOf(UiTreeExtractor.labelMatchScore(el.text, step.text), UiTreeExtractor.labelMatchScore(el.contentDesc, step.text)) >= WHOLE_WORD
+                        }
+                    if (el != null) known[step] = el else known.remove(step)
+                    el?.let {
+                        val at = a11y.touchPoint(it)
+                        TapSequence.Target(it.primaryLabel(), it.viewId, at?.first ?: 0, at?.second ?: 0, covered = at == null)
+                    }
+                }
+                is TapSequence.Step.Wait -> null
+                is TapSequence.Step.Point -> {
+                    val (x, y) = a11y.normToPx(step.x, step.y)
+                    val el = elementAt(a11y.extractSnapshot(), x, y)
+                    TapSequence.Target(el?.primaryLabel().orEmpty(), el?.viewId.orEmpty(), x, y)
+                }
+            }
+
+            override fun now() = SystemClock.uptimeMillis()
+
+            override suspend fun touch(target: TapSequence.Target, at: Long): Long? {
+                if (prefs.aimReticleEnabled) onPreTapAim(target.x.toFloat(), target.y.toFloat(), target.label)
+                return a11y.tapAt(target.x.toFloat(), target.y.toFloat(), at)
+            }
+
+            override suspend fun pause(ms: Long) = delay(ms)
+
+            override suspend fun noticed(at: Long, within: Long): TapSequence.Notice {
+                while (a11y.lastClickSeenAt < at) {
+                    if (SystemClock.uptimeMillis() > at + within) {
+                        return if (a11y.lastChangeSeenAt >= at) TapSequence.Notice.CHANGED else TapSequence.Notice.NOTHING
+                    }
+                    delay(10)
+                }
+                return TapSequence.Notice.PRESSED
+            }
+        }
+        val startedAt = System.currentTimeMillis()
+        val app = hands.app()
+        val lag = prefs.clockLagMs(app)
+        val report = TapSequence.run(parsed.steps, hands, lag)
+        Log.i(TAG, "Sequence: ${report.done.size} touched, waits ${report.waits}, pressed again ${report.again}, in ${System.currentTimeMillis() - startedAt}ms, looking took ${lookingMs}ms")
+
+        settleAndShoot(a11y)
+        val after = a11y.extractSnapshot()
+        val changed = after.structuralHash != before.structuralHash
+        val postJpeg = capturePostActionFrame(after)
+        val payload = screenPayload(after)
+        lastDeliveredSnap = after
+        val complete = report.why == null
+        val shown = TapSequence.soleWait(parsed.steps)?.takeIf { complete }?.let { wanted ->
+            val now = ClockLag.shownMs(after.elements.flatMap { listOf(it.text, it.contentDesc) })
+            val earlier = ClockLag.shownMs(before.elements.flatMap { listOf(it.text, it.contentDesc) })
+            ClockLag.learn(lag, wanted, earlier, now)?.let { prefs.setClockLagMs(app, it) }
+            Log.i(TAG, "Clock: wanted ${wanted}ms, shown ${now}ms, lag $lag -> ${prefs.clockLagMs(app)}ms")
+            now
+        }
+        if (report.done.isNotEmpty()) {
+            onStepRecorded(
+                MissionStepSummary(
+                    "tap_sequence",
+                    AppStrings.stepSummaryLabel("tap_sequence", TapSequence.preview(raw).take(40), prefs.uiLanguage),
+                    argsJson = req.arguments.toString(),
+                    verified = complete && changed
+                )
+            )
+        }
+        val result = JSONObject()
+            .put("ok", complete)
+            .put("touched", JSONArray(report.done))
+            .put("screenshot_attached", postJpeg != null)
+            .put("screen_now", payload)
+        // First of all what came of it: among thirty controls a fast model once missed the result and calculated it seven times.
+        val appeared = TapSequence.appeared(labelsIn(before.toSummaryJson()), labelsIn(payload))
+        if (complete && appeared.isNotEmpty()) {
+            result.put("now_on_the_screen", JSONArray(appeared))
+            if (sequencesDone.put(raw.trim(), appeared) == appeared) {
+                result.put("note", "You did exactly this before, with the same result. Do not do it again. If this is what was asked for, report it.")
+            }
+        }
+        result.put("screen_changed", changed)
+        if (report.waits.isNotEmpty()) result.put("measured_waits_ms", JSONArray(report.waits))
+        shown?.let { result.put("the_app_shows_seconds", it / 1000.0) }
+        report.why?.let { result.put("error", it) }
+        return ToolCallOutcome(callId = req.callId, name = req.name, isError = !complete, inlineJpegBytes = postJpeg, resultJson = result)
+    }
+
     private suspend fun handleDoubleTap(req: ToolCallRequest): ToolCallOutcome {
         val a11y = SkyPilotAccessibilityService.instance
             ?: return errorOutcome(req, "Accessibility service is not enabled.")
@@ -1097,7 +1277,7 @@ class PhoneToolExecutor(
             delay(prefs.pointerTravelMs)
         }
         val ok = a11y.doubleTapPx(xPx.toFloat(), yPx.toFloat())
-        a11y.settle()
+        settleAndShoot(a11y)
         val after = a11y.extractSnapshot()
         val postJpeg = capturePostActionFrame(after)
         val payload = screenPayload(after)
@@ -1126,7 +1306,7 @@ class PhoneToolExecutor(
             delay(prefs.pointerTravelMs)
         }
         val ok = a11y.tapPx(xPx.toFloat(), yPx.toFloat(), dur)
-        a11y.settle()
+        settleAndShoot(a11y)
         val after = a11y.extractSnapshot()
         val postJpeg = capturePostActionFrame(after)
         val payload = screenPayload(after)
@@ -1168,7 +1348,7 @@ class PhoneToolExecutor(
                 a11y.pastOwnWindows { ShizukuBridge.swipe(x1, y1, x2, y2, dur) } || a11y.swipePx(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), dur.toLong())
             else -> a11y.swipePx(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), dur.toLong())
         }
-        a11y.settle()
+        settleAndShoot(a11y)
         val snap = a11y.extractSnapshot()
         val changed = snap.structuralHash != beforeHash
         val postJpeg = capturePostActionFrame(snap)
@@ -1246,13 +1426,13 @@ class PhoneToolExecutor(
             if (!field.editable) {
                 enforceTapTargetConfirmation(req, field.primaryLabel(), field.viewId, a11y)?.let { return it }
             }
-            val (cxPx, cyPx) = field.safeTapPoint(snap.screenWidth, snap.screenHeight)
+            val (cxPx, cyPx) = a11y.touchPoint(field) ?: return hiddenOutcome(req, a11y, field)
             if (prefs.aimReticleEnabled) {
                 onPreTapAim(cxPx.toFloat(), cyPx.toFloat(), field.primaryLabel())
                 delay(prefs.pointerTravelMs)
             }
             a11y.tapPx(cxPx.toFloat(), cyPx.toFloat(), 60L)
-            a11y.settle()
+            settleAndShoot(a11y)
             // The keyboard is up once the field is really ready. A search box may first open another page, which takes longer.
             for (i in 0 until 14) if (a11y.keyboardBounds() == null) delay(100) else break
         }
@@ -2320,7 +2500,7 @@ class PhoneToolExecutor(
                 okOutcome(req, JSONObject().put("ok", true).put("verified", true).put("copied_length", value.length))
             }
             "set_brightness" -> {
-                val pct = value.toIntOrNull()?.coerceIn(5, 100) ?: 60
+                val pct = value.toIntOrNull()?.coerceIn(0, 100) ?: 60
                 val level = (pct * 255) / 100
                 if (ShizukuBridge.isReady()) {
                     ShizukuBridge.execShell("settings put system screen_brightness_mode 0")
@@ -2589,6 +2769,9 @@ class PhoneToolExecutor(
             "probably with one 'back' too many. Its content stays hidden. Open the app or page where the task has to end."
         private const val TAG = "PhoneToolExecutor"
         private const val MIN_SWIPE_DP = 24
+
+        /** What [UiTreeExtractor.labelMatchScore] gives a whole word inside a longer label. */
+        private const val WHOLE_WORD = 88
         private val SHIZUKU_ONLY_TOOLS = setOf("run_shell", "force_stop_app")
         private const val ARG_TO_NAME = "_to_name"
         private const val ARG_TO_NUMBER = "_to_number"
@@ -2696,6 +2879,7 @@ class PhoneToolExecutor(
                     (toolName == "device_control" && k == "value" && args.optString("action") == "set_clipboard")
                 val safeVal = when {
                     toolName == "type_text" && k == "text" -> if (focusedFieldIsPassword) "[REDACTED]" else "[len=${rawVal.length}]"
+                    toolName == "tap_sequence" -> "[${rawVal.count { it == '|' } + 1} steps]"
                     redact -> "[REDACTED]"
                     else -> rawVal.replace('\n', ' ').take(48)
                 }

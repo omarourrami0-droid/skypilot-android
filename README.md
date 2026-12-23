@@ -31,7 +31,7 @@
 
 - **It uses Android's Accessibility permission.** That is strong access: it can read the screen and press buttons. The code is here for you to check.
 - **Your screen and voice go to the AI provider you choose** while a session is running, and nowhere else. There is no SkyPilot server. With Ollama, LM Studio or vLLM on your own computer, they stay in your network.
-- **Free keys have limits.** Google allows about 20 requests a day for Gemini Live 1 on its free tier. When they are used up, SkyPilot continues with Gemini 4 Live by itself.
+- **Free keys have limits.** Google allows about 20 requests a day for Gemini Live 1 on its free tier. When they are used up, SkyPilot tells you and stops; Gemini 4 Live, which you can choose in the settings, has no such daily limit.
 - **Play Protect blocks apps like this one** when they are installed from a browser. [How to install it anyway](#install).
 
 ## What it does
@@ -96,7 +96,7 @@ claude mcp add --transport http phone http://127.0.0.1:8765/mcp --header "Author
 
 Then ask, for example: *"Open my app on the phone, go through the sign-up, and tell me where the layout breaks."*
 
-It has 19 tools for looking and touching. It has none for notifications, contacts, the clipboard, messages, calls, shell or unlocking. Sending and calling wait for your yes on the phone, and banking and password apps stay hidden. Details: [docs/MCP.md](docs/MCP.md).
+It has 20 tools for looking and touching. It has none for notifications, contacts, the clipboard, messages, calls, shell or unlocking. Sending and calling wait for your yes on the phone, and banking and password apps stay hidden. Details: [docs/MCP.md](docs/MCP.md).
 
 ## Skills
 

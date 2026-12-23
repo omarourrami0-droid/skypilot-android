@@ -3,6 +3,29 @@
 All notable changes to **SkyPilot** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Several touches in one step.** A whole calculation is entered at once instead of asking the model after every key, and controls that fade away, such as a video's pause button, can be caught in time. Everything is checked before the first touch. Buttons that send, pay, delete or allow something are never part of it, at any trust level: they stay a single touch with its own question.
+- **Exact times.** "Stop it after three seconds" is measured by the phone and not guessed by the model. On a Galaxy A25 the two touches were 3000 or 3001 ms apart. SkyPilot also reads what the stopwatch really shows and learns how late that app starts counting: after that, eight timed stops showed 2.94 to 3.03 seconds.
+- **It learns the way.** When a task is proved to be done, the buttons that led there are remembered, encrypted on the phone, and the model knows them next time. A shorter way replaces a longer one. Nothing is remembered from tasks in which something was typed, sent, called or read from the web. Settings show how much was learned, with a button to forget it.
+
+### Changed
+- **The model you choose is the one that works.** When its free daily limit is used up, SkyPilot says so, and when it is back, instead of continuing with Gemini 4 Live.
+- **Faster steps.** The picture of the screen is taken while its controls are being read, and the pointer travels faster by default. Its speed can still be changed in the settings.
+
+### Fixed
+- **A floating video caught the touches.** A button under a picture-in-picture window is now pressed where it is still visible. If nothing of it is left, nothing is touched, and SkyPilot is told to move the window first.
+- After you refused something, SkyPilot could ask for it a second time, because it was told to look for another way. A refusal now ends that attempt.
+- **On Samsung phones with the edge panel handle, SkyPilot was told at every step that the home screen was open** instead of the app in front, and could go back, reopen the app or start over for no reason.
+- Brightness could not be set to the very end of its range in either direction.
+- A touch that a busy phone lost, such as one digit of a calculation, is noticed and made again.
+- A touch right after a window opened could land beside the button while the window was still sliding in.
+- The controls of a task's film covered the buttons below it. A touch on the film now plays or pauses it, and a line moves through it.
+- Numbers typed into a time picker were taken for not typed, and typed again.
+- "Set a timer but do not start it" started it.
+- With a floating video on the screen, SkyPilot took the video's app for the one you were working in.
+
 ## [3.6.0] - 2026-12-23
 
 ### Added
