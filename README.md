@@ -114,6 +114,26 @@ app: com.example.podcasts
 
 Add it under **Settings → Skills**. To share it with everybody, put it into [`app/src/main/assets/skills`](app/src/main/assets/skills) and open a pull request. You need no Kotlin for that. A skill is only advice: it cannot add tools or skip a question.
 
+### Skills wanted
+
+These apps don't have a skill yet. Each one is a small Markdown file, no Kotlin needed:
+
+- [ ] Telegram ([#13](https://github.com/omarourrami0-droid/skypilot-android/issues/13))
+- [ ] Spotify ([#14](https://github.com/omarourrami0-droid/skypilot-android/issues/14))
+- [ ] Gmail ([#15](https://github.com/omarourrami0-droid/skypilot-android/issues/15))
+- [ ] Google Calendar ([#16](https://github.com/omarourrami0-droid/skypilot-android/issues/16))
+- [ ] Chrome ([#17](https://github.com/omarourrami0-droid/skypilot-android/issues/17))
+
+Using an app that isn't listed? Write a skill for it and open a pull request.
+
+## Phones that work
+
+People have used SkyPilot on these phones. Tried it on yours? [Tell us in this issue](https://github.com/omarourrami0-droid/skypilot-android/issues/12) and it goes in the list with your name.
+
+| Phone | Android | Model used | Added by |
+|---|---|---|---|
+| Samsung Galaxy A25 | ? | Gemini | @omarourrami0-droid |
+
 ## How a task runs
 
 ```mermaid
