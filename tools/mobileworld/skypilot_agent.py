@@ -5,6 +5,7 @@ on the phone. So this class gives it the task in the benchmark's own words, repo
 picture of the screen), and hands its answer over at the end. The benchmark itself is not changed, and it alone decides about success.
 """
 
+import json
 import os
 import queue
 import re
@@ -24,6 +25,7 @@ APK = os.environ.get("SKYPILOT_APK", "/tmp/skypilot.apk")  # inside the containe
 MAX_STEPS = int(os.environ.get("SKYPILOT_MAX_STEPS", "50"))
 QUIET_S, SILENT_S, TASK_S = 14, 60, 900
 PROXY_PORT = 3129
+LEDGER = os.environ.get("SKYPILOT_LEDGER", "used.json")
 # Dollars for a million tokens: new input (with the cache write), cached input, output. From developers.openai.com/api/docs/pricing, December 2026.
 PRICES = {"gpt-6-luna": (0.125, 0.01, 0.5), "gpt-6.1-terra": (1.25, 0.05, 5.0), "gpt-6.2-sol": (2.5, 0.1, 10.0)}
 TIER = {"default": 1, "priority": 2, "ultrafast": 3}
@@ -47,7 +49,10 @@ class SkyPilotAgent(BaseAgent):
         self.settings = {k: os.environ[f"OPENAI_{k.upper()}"] for k in ("backend", "tier", "effort") if os.environ.get(f"OPENAI_{k.upper()}")}
         if os.environ.get("THINKING"):
             self.settings["thinking"] = os.environ["THINKING"]
-        SkyPilotAgent.used = getattr(SkyPilotAgent, "used", None) or {"in": 0, "cached": 0, "out": 0, "answers": 0, "voice_s": 0}
+        # MobileWorld loads this file anew for every task, so what the run has used so far is kept in a file.
+        self.used = {"in": 0, "cached": 0, "out": 0, "answers": 0, "voice_s": 0}
+        if os.path.exists(LEDGER):
+            self.used = json.load(open(LEDGER))
         self.box = container()
         self.log = None
 
@@ -59,7 +64,7 @@ class SkyPilotAgent(BaseAgent):
             return
         why = subprocess.run(["docker", "exec", self.box, "sh", "-c", "tail -5 /var/log/dockerd.err.log; free -m | head -2; df -h / | tail -1"], capture_output=True, text=True)
         logger.warning(f"Docker inside the container is down, starting it again. {why.stdout[-900:]}")
-        subprocess.run(["docker", "exec", self.box, "sh", "-c", "rm -f /var/run/docker.pid; start-docker.sh"], capture_output=True, timeout=90)
+        subprocess.run(["docker", "exec", self.box, "sh", "-c", "update-alternatives --set iptables /usr/sbin/iptables-nft; rm -f /var/run/docker.pid; start-docker.sh"], capture_output=True, timeout=90)
         for _ in range(20):
             if alive():
                 logger.info("Docker inside the container is back")
@@ -124,6 +129,7 @@ class SkyPilotAgent(BaseAgent):
                 for k, v in zip(("in", "cached", "out"), m.groups()):
                     self.used[k] += int(v)
                 self.used["answers"] += 1
+                json.dump(self.used, open(LEDGER, "w"))
             elif m := re.search(r"Voice so far: (\d+) s", line):
                 self.voice = int(m[1])
             elif "Daily limit" in line:
@@ -180,7 +186,8 @@ class SkyPilotAgent(BaseAgent):
         took = time.time() - self.began
         self.used["voice_s"] += int(max(self.voice, took))
         self.began, self.voice = time.time(), 0
-        logger.info(f"SkyPilot ended ({why}) after {self.count} steps and {took:.0f} s: {text} | {self.used}" + (f" about ${self.cost():.3f}" if self.keys["openai_key"] else ""))
+        json.dump(self.used, open(LEDGER, "w"))
+        logger.info(f"SkyPilot ended ({why}) after {self.count} steps and {took:.0f} s: {text} | {self.used}" + (f" the run about ${self.cost():.3f}" if self.keys["openai_key"] else ""))
         return f"{why}: {text}", JSONAction(action_type=ANSWER, text=text)
 
     def stop_log(self) -> None:
