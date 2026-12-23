@@ -3,7 +3,7 @@
 All notable changes to **SkyPilot** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
-## [3.6.0] - Unreleased
+## [3.6.0] - 2026-12-23
 
 ### Added
 - **A new look.** A pointer with a face shows where SkyPilot is and what it is doing. Three screens: Home, Activity, Settings. A guided start, a "Test key" button, light and dark, English, Arabic and French.
