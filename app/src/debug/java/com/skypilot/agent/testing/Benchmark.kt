@@ -9,6 +9,8 @@ import com.skypilot.agent.config.LiveModel
 import com.skypilot.agent.config.SecurePrefs
 import com.skypilot.agent.config.TrustLevel
 import com.skypilot.agent.security.SecureHttpClient
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.security.KeyStore
 import java.security.cert.CertPathValidator
 import java.security.cert.CertificateException
@@ -39,15 +41,18 @@ internal object Benchmark {
         prefs.setupDone = true
         prefs.privacyConsentVersion = SecurePrefs.CURRENT_PRIVACY_CONSENT_VERSION
         prefs.trustLevel = TrustLevel.FULL_AUTHORITY
-        intent.getStringExtra("now")?.toLongOrNull()?.let(::checkCertificatesAt)
+        checkCertificatesAt(intent.getStringExtra("now")?.toLongOrNull() ?: System.currentTimeMillis(), intent.getIntExtra("proxy", 0))
         Log.i("SkyPilotTest", "Benchmark ready, key ${if (prefs.apiKey.isBlank()) "missing" else "set"}, model ${prefs.model.id}")
     }
 
     /**
      * MobileWorld sets the phone's date to 16 October 2025, when today's certificates were not valid yet. They are checked in full,
      * but against the real time [nowMs] instead of the phone's clock.
+     *
+     * Other agents of the benchmark run beside the phone, so their model is reachable while the phone is in flight mode. [proxyPort]
+     * gives SkyPilot the same: a tunnel through adb that leads to Google's API and nowhere else.
      */
-    private fun checkCertificatesAt(nowMs: Long) {
+    private fun checkCertificatesAt(nowMs: Long, proxyPort: Int) {
         val since = SystemClock.elapsedRealtime()
         val roots = KeyStore.getInstance("AndroidCAStore").apply { load(null, null) }
         val trust = object : X509TrustManager {
@@ -75,6 +80,9 @@ internal object Benchmark {
             }
         }
         val tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf<TrustManager>(trust), null) }
-        SecureHttpClient.testSetup = { it.sslSocketFactory(tls.socketFactory, trust) }
+        SecureHttpClient.testSetup = {
+            it.sslSocketFactory(tls.socketFactory, trust)
+            if (proxyPort > 0) it.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyPort)))
+        }
     }
 }

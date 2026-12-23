@@ -1339,7 +1339,8 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         val ending = taskDriver.endedAt
         nudgeJob?.cancel()
         serviceScope.launch {
-            val verdict = resultJudge.judge(taskDriver.forJudge, claim, screen, taskDriver.lastSteps)
+            val working = toolExecutor.lastWorking
+            val verdict = resultJudge.judge(taskDriver.forJudge, if (working.isEmpty()) claim else "$claim (worked out like this: $working)", screen, taskDriver.lastSteps)
             Log.i(TAG, "Check afterwards: ${if (verdict == null) "none" else "done=${verdict.done}"}")
             if (verdict?.done == true && taskDriver.endedAt == ending) Log.i(TAG, "Way remembered: ${knownWays.learn(taskDriver.title)}")
             if (verdict == null || verdict.done || verdict.missing.isBlank()) return@launch

@@ -1,6 +1,9 @@
 # One task name per line. An empty list means every GUI-only task (117).
-AdjustBrightnessMaximumTask
-AdjustBrightnessMinimumTask
 CheckConferenceDurationTask
 CloseFlightModeTask
-SetAlarmTask
+CheckDeduplicatedEventsTask
+AdjustFontIconMaximumTask
+CheckConferenceAndSendSmsTask1
+CountFileLinesTask
+CheckEventTimeTask
+MastodonFollowTask

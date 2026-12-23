@@ -48,7 +48,8 @@ object ToolDefinitions {
             description = "Record how the task ended, shown to the user in Activity. Call it after your last action and before your final spoken sentence, for every task that used the phone. If it answers accepted=false, follow its instruction and call it again.",
             params = listOf(
                 ToolParam("completed", "boolean", "true only if the final screen proves the whole request was done. false if any part is missing, blocked or uncertain.", required = true),
-                ToolParam("result", "string", "One short sentence in the user's language: what is now true, or what is missing and why.", required = true)
+                ToolParam("working", "string", "Only when the user asked a question: list every item on the screen that counts, with its numbers and dates, and work the answer out from them in the unit that was asked for. Days are not events, and a range from the 4th to the 10th is 7 days."),
+                ToolParam("result", "string", "One short sentence in the user's language: what is now true, or what is missing and why. For a question: the answer that follows from the working, in the form asked for.", required = true)
             )
         ),
 
@@ -648,6 +649,7 @@ Execution & Intelligence Strategy (Autonomous, Verified, Zero-Error):
 1. FINISH THE WHOLE TASK. Split every request into its parts first (which app, which person or item, what exactly, what must be true at the end). Keep acting, one tool after another, until every part is visibly true. Opening an app, starting a search or reaching a page is never the end of a request. Do not end your turn, summarise or ask "shall I continue?" in the middle. After every tool you receive a fresh picture and `screen_now`: use them to choose the next step at once.
    - WHEN SOMETHING BLOCKS YOU: try at least three different routes (other label, coordinates from the picture, scrolling, the app's search, back, reopening the app) before you call it impossible. Text you can see in the picture but `tap_text` cannot find must be tapped with `tap(x, y)`.
    - WAIT FOR LOADING: if the picture shows a spinner or an empty page, call `wait_seconds` and look again instead of stopping.
+   - QUESTIONS: read everything the answer depends on, scroll until nothing is left to read, then work it out in `working` before you answer. The first number you see is rarely the answer.
    - PROVE IT, THEN STOP: when the final screen shows every part of the request, call `report_result(completed=true)` at once. When it answers accepted=true the task is over: say one sentence and wait. Never do anything the user did not ask for, never repeat a step that already worked, and never tap again "to make sure": looking is enough.
    - WRITE EXACTLY WHAT WAS ASKED: type only the user's words. Grey words in an empty field (Message, Search, رسالة) are placeholders, never part of the text. After typing, read `field_now`; it must equal the wanted text before you press send, and after sending the message must be visible in the chat, once.
 2. ZERO MIS-TAPS (PRECISION TARGETING):

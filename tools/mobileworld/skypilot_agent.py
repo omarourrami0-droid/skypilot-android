@@ -23,6 +23,7 @@ SERVICE = f"{PKG}/{PKG}.accessibility.SkyPilotAccessibilityService"
 APK = os.environ.get("SKYPILOT_APK", "/tmp/skypilot.apk")  # inside the container
 MAX_STEPS = int(os.environ.get("SKYPILOT_MAX_STEPS", "50"))
 QUIET_S, SILENT_S, TASK_S = 14, 60, 900
+PROXY_PORT = 3129
 # The only words added to a task. Many tasks compare the answer with a fixed text.
 ANSWER_RULE = "\n(If this asks for an answer, the result in report_result is only that answer, in the form asked for.)"
 
@@ -54,7 +55,11 @@ class SkyPilotAgent(BaseAgent):
             raise RuntimeError(f"SkyPilot was not installed: {out[-300:]}")
         self.sh(f"settings put secure enabled_accessibility_services {SERVICE}; settings put secure accessibility_enabled 1; "
                 "settings put global skypilot_allow_recording 1")
-        extras = f"--ez benchmark true --es live_model {self.live_model} --es now {int(time.time() * 1000)}"
+        # The model is reached through adb, as for agents that run beside the phone. Otherwise nothing could be done in flight mode.
+        subprocess.run(["docker", "cp", os.path.join(os.path.dirname(os.path.abspath(__file__)), "tunnel.py"), f"{self.box}:/tmp/tunnel.py"], check=True)
+        subprocess.run(["docker", "exec", "-d", self.box, "python3", "/tmp/tunnel.py", str(PROXY_PORT)], check=True)
+        self.adb("reverse", f"tcp:{PROXY_PORT}", f"tcp:{PROXY_PORT}")
+        extras = f"--ei proxy {PROXY_PORT} --ez benchmark true --es live_model {self.live_model} --es now {int(time.time() * 1000)}"
         self.sh(f"am broadcast -n {RECEIVER} {extras} --es key '{self.key}'")
         for _ in range(20):
             if SERVICE.split("/")[1] in self.sh("dumpsys accessibility | grep -A3 'Bound services'"):
@@ -87,7 +92,7 @@ class SkyPilotAgent(BaseAgent):
                 self.reported = time.time() if m[1].startswith("report_result") else None
                 self.verdict = None
                 self.steps.put(m[1])
-            elif m := re.search(r"Second opinion: done=(\w+)", line):
+            elif m := re.search(r"(?:Second opinion|Check afterwards): done=(\w+)", line):
                 self.verdict, self.last = m[1] == "true", time.time()
             elif "Daily limit" in line:
                 self.trouble = "daily limit"

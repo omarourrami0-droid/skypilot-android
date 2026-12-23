@@ -774,7 +774,13 @@ class PhoneToolExecutor(
         return okOutcome(req, JSONObject().put("ok", true).put("note", "The user sees the pointer there. Nothing was tapped."))
     }
 
+    /** How the model got to its last answer, for the second opinion. */
+    @Volatile
+    var lastWorking: String = ""
+        private set
+
     private suspend fun handleReportResult(req: ToolCallRequest): ToolCallOutcome {
+        lastWorking = req.arguments.optString("working").trim().take(600)
         delay(700) // let a message leave or a page finish loading before it is judged
         val snap = SkyPilotAccessibilityService.instance?.extractSnapshot()
         val jpeg = capturePostActionFrame(snap)
