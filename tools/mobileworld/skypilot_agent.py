@@ -103,6 +103,8 @@ class SkyPilotAgent(BaseAgent):
 
     def initialize_hook(self, instruction: str) -> None:
         self.stop_log()
+        if self.used.get("idle", 0) >= 3:
+            self.stop_the_run("three tasks in a row without a single step")
         self.set_up()
         self.steps, self.count, self.ended = queue.Queue(), 0, False
         self.began = self.last = time.time()
@@ -159,16 +161,19 @@ class SkyPilotAgent(BaseAgent):
         said = [r[2] for r in rows if r[1] == "SKYPILOT"]
         return (results or [" ".join(said[-6:])])[-1]
 
+    def stop_the_run(self, why: str) -> None:
+        """A task the model could not work on is not a failed task: stop here and leave the rest for another day."""
+        logger.error(f"Stopping the whole run: {why}")
+        open(os.environ.get("SKYPILOT_STOPPED", "stopped.txt"), "w").write(why)
+        os._exit(75)
+
     def predict(self, observation):
         while True:
             if BUDGET and self.cost() > BUDGET:
                 self.trouble = f"budget of ${BUDGET} reached"
                 self.sh(f"am broadcast -n {RECEIVER} --ez stop true")
             if self.trouble:
-                # A task the model could not work on is not a failed task: stop here and leave the rest for another day.
-                logger.error(f"Stopping the whole run: {self.trouble}")
-                open(os.environ.get("SKYPILOT_STOPPED", "stopped.txt"), "w").write(self.trouble)
-                os._exit(75)
+                self.stop_the_run(self.trouble)
             try:
                 step = self.steps.get(timeout=0.5)
                 self.count += 1
@@ -189,8 +194,6 @@ class SkyPilotAgent(BaseAgent):
         # Three tasks in a row without a single step are no failures of the model: something is broken, and going on tells nothing.
         self.used["idle"] = 0 if self.count else self.used.get("idle", 0) + 1
         json.dump(self.used, open(LEDGER, "w"))
-        if self.used["idle"] >= 3:
-            self.trouble = f"three tasks without a step, last words: {text[:200]}"
         logger.info(f"SkyPilot ended ({why}) after {self.count} steps and {took:.0f} s: {text} | {self.used}" + (f" the run about ${self.cost():.3f}" if self.keys["openai_key"] else ""))
         return f"{why}: {text}", JSONAction(action_type=ANSWER, text=text)
 
