@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import com.skypilot.agent.config.LiveModel
+import com.skypilot.agent.config.OpenAiLiveSettings
 import com.skypilot.agent.config.SecurePrefs
 import com.skypilot.agent.config.TrustLevel
 import com.skypilot.agent.security.SecureHttpClient
@@ -37,12 +38,14 @@ internal object Benchmark {
         }
         val prefs = SecurePrefs(app)
         intent.getStringExtra("key")?.let { prefs.apiKey = it }
+        intent.getStringExtra("openai_key")?.let { prefs.openaiApiKey = it }
+        prefs.openaiLive = prefs.openaiLive.let { OpenAiLiveSettings(intent.getStringExtra("backend") ?: it.backend, intent.getStringExtra("tier") ?: it.tier, intent.getStringExtra("effort") ?: it.effort) }
         prefs.model = LiveModel.valueOf(intent.getStringExtra("live_model") ?: LiveModel.GEMINI_LIVE_1.name)
         prefs.setupDone = true
         prefs.privacyConsentVersion = SecurePrefs.CURRENT_PRIVACY_CONSENT_VERSION
         prefs.trustLevel = TrustLevel.FULL_AUTHORITY
         checkCertificatesAt(intent.getStringExtra("now")?.toLongOrNull() ?: System.currentTimeMillis(), intent.getIntExtra("proxy", 0))
-        Log.i("SkyPilotTest", "Benchmark ready, key ${if (prefs.apiKey.isBlank()) "missing" else "set"}, model ${prefs.model.id}")
+        Log.i("SkyPilotTest", "Benchmark ready, key ${if (prefs.apiKeyFor(prefs.model.provider).isBlank()) "missing" else "set"}, model ${prefs.model.id}")
     }
 
     /**
@@ -50,7 +53,7 @@ internal object Benchmark {
      * but against the real time [nowMs] instead of the phone's clock.
      *
      * Other agents of the benchmark run beside the phone, so their model is reachable while the phone is in flight mode. [proxyPort]
-     * gives SkyPilot the same: a tunnel through adb that leads to Google's API and nowhere else.
+     * gives SkyPilot the same: a tunnel through adb that leads to the model's API and nowhere else.
      */
     private fun checkCertificatesAt(nowMs: Long, proxyPort: Int) {
         val since = SystemClock.elapsedRealtime()

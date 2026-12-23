@@ -24,6 +24,11 @@ APK = os.environ.get("SKYPILOT_APK", "/tmp/skypilot.apk")  # inside the containe
 MAX_STEPS = int(os.environ.get("SKYPILOT_MAX_STEPS", "50"))
 QUIET_S, SILENT_S, TASK_S = 14, 60, 900
 PROXY_PORT = 3129
+# Dollars for a million tokens: new input (with the cache write), cached input, output. From developers.openai.com/api/docs/pricing, December 2026.
+PRICES = {"gpt-6-luna": (0.125, 0.01, 0.5), "gpt-6.1-terra": (1.25, 0.05, 5.0), "gpt-6.2-sol": (2.5, 0.1, 10.0)}
+TIER = {"default": 1, "priority": 2, "ultrafast": 3}
+VOICE_PER_MINUTE = 0.05
+BUDGET = float(os.environ.get("BUDGET_USD") or 0)  # for the whole run; 0 means no limit
 # The only words added to a task. Many tasks compare the answer with a fixed text.
 ANSWER_RULE = "\n(If this asks for an answer, the result in report_result is only that answer, in the form asked for.)"
 
@@ -37,7 +42,10 @@ class SkyPilotAgent(BaseAgent):
     def __init__(self, model_name=None, llm_base_url=None, api_key=None, env=None, **kwargs):
         super().__init__()
         self.live_model = model_name or "GEMINI_LIVE_1"
-        self.key = os.environ.get("GEMINI_API_KEY", "")
+        self.keys = {"key": os.environ.get("GEMINI_API_KEY", ""), "openai_key": os.environ.get("OPENAI_API_KEY", "")}
+        # Only for GPT Live: the model that works behind the voice, OpenAI's service tier, and how long it thinks.
+        self.settings = {k: os.environ[f"OPENAI_{k.upper()}"] for k in ("backend", "tier", "effort") if os.environ.get(f"OPENAI_{k.upper()}")}
+        SkyPilotAgent.used = getattr(SkyPilotAgent, "used", None) or {"in": 0, "cached": 0, "out": 0, "answers": 0, "voice_s": 0}
         self.box = container()
         self.log = None
 
@@ -60,7 +68,7 @@ class SkyPilotAgent(BaseAgent):
         subprocess.run(["docker", "exec", "-d", self.box, "python3", "/tmp/tunnel.py", str(PROXY_PORT)], check=True)
         self.adb("reverse", f"tcp:{PROXY_PORT}", f"tcp:{PROXY_PORT}")
         extras = f"--ei proxy {PROXY_PORT} --ez benchmark true --es live_model {self.live_model} --es now {int(time.time() * 1000)}"
-        self.sh(f"am broadcast -n {RECEIVER} {extras} --es key '{self.key}'")
+        self.sh(f"am broadcast -n {RECEIVER} {extras} " + " ".join(f"--es {k} '{v}'" for k, v in (self.keys | self.settings).items() if v))
         for _ in range(20):
             if SERVICE.split("/")[1] in self.sh("dumpsys accessibility | grep -A3 'Bound services'"):
                 break
@@ -75,10 +83,10 @@ class SkyPilotAgent(BaseAgent):
         self.set_up()
         self.steps, self.count, self.ended = queue.Queue(), 0, False
         self.began = self.last = time.time()
-        self.reported, self.verdict, self.trouble = None, None, None
+        self.reported, self.verdict, self.trouble, self.voice = None, None, None, 0
         self.adb("logcat", "-c")
         self.log = subprocess.Popen(["docker", "exec", self.box, "adb", "-s", "emulator-5554", "logcat", "-v", "brief", "-s", "SkyPilotService:I",
-                                     "PhoneToolExecutor:I", "LiveInteractionsClient:I", "BidiLiveClient:I"], stdout=subprocess.PIPE)
+                                     "PhoneToolExecutor:I", "LiveInteractionsClient:I", "BidiLiveClient:I", "OpenAILiveClient:I"], stdout=subprocess.PIPE)
         threading.Thread(target=self.read, args=(self.log,), daemon=True).start()
         self.sh(f"run-as {PKG} rm -rf files/test-trace")
         words = (instruction + ANSWER_RULE).replace("'", "'\\''")
@@ -94,10 +102,25 @@ class SkyPilotAgent(BaseAgent):
                 self.steps.put(m[1])
             elif m := re.search(r"(?:Second opinion|Check afterwards): done=(\w+)", line):
                 self.verdict, self.last = m[1] == "true", time.time()
+            elif m := re.search(r"Usage: in (\d+), cached (\d+), out (\d+)", line):
+                for k, v in zip(("in", "cached", "out"), m.groups()):
+                    self.used[k] += int(v)
+                self.used["answers"] += 1
+            elif m := re.search(r"Voice so far: (\d+) s", line):
+                self.voice = int(m[1])
             elif "Daily limit" in line:
                 self.trouble = "daily limit"
+            elif m := re.search(r"(invalid_api_key|insufficient_quota|billing_hard_limit_reached|API key not valid|model_not_found)", line):
+                self.trouble = m[1]
             elif re.search(r"closed: \d+|WS closed|error", line, re.I):
                 logger.info(f"SkyPilot: {line[:200]}")
+
+    def cost(self) -> float:
+        """What this run has cost so far with GPT Live, rather too high than too low."""
+        fresh, cached, out = PRICES.get(self.settings.get("backend", "gpt-6.2-sol"), (10.0, 0.4, 40.0))
+        tokens = (self.used["in"] - self.used["cached"]) * fresh + self.used["cached"] * cached + self.used["out"] * out
+        minutes = (self.used["voice_s"] + max(self.voice, time.time() - self.began)) / 60
+        return tokens / 1e6 * TIER.get(self.settings.get("tier", "priority"), 3) + minutes * VOICE_PER_MINUTE
 
     def is_over(self) -> bool:
         now = time.time()
@@ -114,6 +137,9 @@ class SkyPilotAgent(BaseAgent):
 
     def predict(self, observation):
         while True:
+            if BUDGET and self.cost() > BUDGET:
+                self.trouble = f"budget of ${BUDGET} reached"
+                self.sh(f"am broadcast -n {RECEIVER} --ez stop true")
             if self.trouble:
                 # A task the model could not work on is not a failed task: stop here and leave the rest for another day.
                 logger.error(f"Stopping the whole run: {self.trouble}")
@@ -133,7 +159,10 @@ class SkyPilotAgent(BaseAgent):
         text = self.answer()
         self.sh(f"am broadcast -n {RECEIVER} --ez stop true")
         time.sleep(1)
-        logger.info(f"SkyPilot ended ({why}) after {self.count} steps and {time.time() - self.began:.0f} s: {text}")
+        took = time.time() - self.began
+        self.used["voice_s"] += int(max(self.voice, took))
+        self.began, self.voice = time.time(), 0
+        logger.info(f"SkyPilot ended ({why}) after {self.count} steps and {took:.0f} s: {text} | {self.used}" + (f" about ${self.cost():.3f}" if self.keys["openai_key"] else ""))
         return f"{why}: {text}", JSONAction(action_type=ANSWER, text=text)
 
     def stop_log(self) -> None:

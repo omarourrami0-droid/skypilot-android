@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Exact times.** "Stop it after three seconds" is measured by the phone and not guessed by the model. On a Galaxy A25 the two touches were 3000 or 3001 ms apart. SkyPilot also reads what the stopwatch really shows and learns how late that app starts counting: after that, eight timed stops showed 2.94 to 3.03 seconds.
 - **It learns the way.** When a task is proved to be done, the buttons that led there are remembered, encrypted on the phone, and the model knows them next time. A shorter way replaces a longer one. Nothing is remembered from tasks in which something was typed, sent, called or read from the web. Settings show how much was learned, with a button to forget it.
 
+- **GPT Live 1.2.** OpenAI's newest voice model listens and speaks, and GPT-6.2 Sol does the work on the phone behind it. It needs a paid OpenAI key.
+- **Questions are worked out before they are answered,** and the second check looks at the working too.
+
 ### Changed
 - **The model you choose is the one that works.** When its free daily limit is used up, SkyPilot says so, and when it is back, instead of continuing with Gemini 4 Live.
 - **Faster steps.** The picture of the screen is taken while its controls are being read, and the pointer travels faster by default. Its speed can still be changed in the settings.

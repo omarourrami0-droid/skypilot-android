@@ -1,11 +1,11 @@
-"""A tunnel to Google's Gemini API and to nothing else. It sees only encrypted traffic. A second start ends at once: the port is taken."""
+"""A tunnel to the APIs of Gemini and OpenAI and to nothing else. It sees only encrypted traffic. A second start ends at once: the port is taken."""
 
 import socket
 import socketserver
 import sys
 import threading
 
-ALLOWED = "generativelanguage.googleapis.com:443"
+ALLOWED = ("generativelanguage.googleapis.com:443", "api.openai.com:443")
 
 
 def pump(a, b):
@@ -31,10 +31,10 @@ class Tunnel(socketserver.BaseRequestHandler):
                 return
             head += part
         words = head.split(b"\r\n", 1)[0].decode("latin-1").split()
-        if len(words) < 2 or words[0] != "CONNECT" or words[1] != ALLOWED:
+        if len(words) < 2 or words[0] != "CONNECT" or words[1] not in ALLOWED:
             self.request.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
             return
-        host, port = ALLOWED.split(":")
+        host, port = words[1].split(":")
         with socket.create_connection((host, int(port)), timeout=20) as out:
             out.settimeout(None)
             self.request.sendall(b"HTTP/1.1 200 OK\r\n\r\n")

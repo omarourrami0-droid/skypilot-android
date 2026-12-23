@@ -30,6 +30,9 @@ enum class AiProvider(val id: String, val displayName: String, val supportsRealt
     }
 }
 
+/** "priority" is OpenAI's Fast mode at twice the normal price; "ultrafast" costs more again. */
+data class OpenAiLiveSettings(val backend: String = "gpt-6.2-sol", val tier: String = "priority", val effort: String = "low")
+
 enum class LockType(val id: String) {
     NONE("none"),
     SWIPE("swipe"),
@@ -70,6 +73,13 @@ enum class LiveModel(
         protocol = Protocol.BIDI_GENERATE_CONTENT,
         subtitle = "فيديو استباقي + 70 لغة + استئناف الجلسات الطويلة",
         provider = AiProvider.GEMINI
+    ),
+    OPENAI_GPT_LIVE_1_2(
+        id = "gpt-live-1.2",
+        displayName = "GPT Live 1.2",
+        protocol = Protocol.OPENAI_LIVE,
+        subtitle = "أحدث صوت من OpenAI، ويفكر معه GPT-6.2 Sol وينفّذ (مدفوع)",
+        provider = AiProvider.OPENAI
     ),
     OPENAI_GPT_REALTIME(
         id = "gpt-realtime",
@@ -118,6 +128,7 @@ enum class LiveModel(
         LIVE_INTERACTIONS,
         BIDI_GENERATE_CONTENT,
         OPENAI_REALTIME,
+        OPENAI_LIVE,
         ANTHROPIC_VISION,
         OPENAI_COMPAT_VISION
     }
@@ -333,6 +344,13 @@ class SecurePrefs(context: Context) {
     var voiceName: String
         get() = prefs.getString(KEY_VOICE, "Kore") ?: "Kore"
         set(value) = prefs.edit().putString(KEY_VOICE, value).apply()
+
+    /** Which model works behind GPT Live, how fast OpenAI serves it, and how long it thinks. */
+    var openaiLive: OpenAiLiveSettings
+        get() = OpenAiLiveSettings().let { d ->
+            OpenAiLiveSettings(prefs.getString("openai_live_backend", null) ?: d.backend, prefs.getString("openai_live_tier", null) ?: d.tier, prefs.getString("openai_live_effort", null) ?: d.effort)
+        }
+        set(value) = prefs.edit().putString("openai_live_backend", value.backend).putString("openai_live_tier", value.tier).putString("openai_live_effort", value.effort).apply()
 
     var openaiVoiceName: String
         get() = prefs.getString(KEY_OPENAI_VOICE, "marin") ?: "marin"

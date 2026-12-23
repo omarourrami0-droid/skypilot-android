@@ -11,7 +11,7 @@ env.switch_suite_family("mobile_world")
 print("goal:", env.get_task_goal(task_type="AdjustBrightnessMaximumTask"))
 env.initialize_task(task_name="AdjustBrightnessMaximumTask")
 agent = SkyPilotAgent(env=env)
-agent.key = "not-a-key"  # Google has to answer, and has to refuse it: that proves the connection in spite of the phone's old date
+agent.keys = {"key": "not-a-key"}  # Google has to answer, and has to refuse it: that proves the connection in spite of the phone's old date
 print(agent.sh("date; getprop ro.build.version.release; wm size; getprop ro.hardware; getprop ro.build.fingerprint"))
 started = time.time()
 agent.set_up()

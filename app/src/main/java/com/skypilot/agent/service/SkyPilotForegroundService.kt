@@ -59,6 +59,7 @@ import com.skypilot.agent.live.PlanStep
 import com.skypilot.agent.live.ResultJudge
 import com.skypilot.agent.live.TaskDriver
 import com.skypilot.agent.live.MissionStepSummary
+import com.skypilot.agent.live.OpenAILiveClient
 import com.skypilot.agent.live.OpenAIRealtimeClient
 import com.skypilot.agent.live.ToolCallOutcome
 import com.skypilot.agent.live.ToolCallRequest
@@ -643,6 +644,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             customModelId = customModel,
             customBaseUrl = prefs.customBaseUrl,
             openaiVoiceName = prefs.openaiVoiceName,
+            openaiLive = prefs.openaiLive,
             extraSecretsProvider = { prefs.allConfiguredSecrets() },
             voiceEnabled = runningAutomation == null && hasMicPermission()
         )
@@ -651,6 +653,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             LiveModel.Protocol.LIVE_INTERACTIONS -> LiveInteractionsClient(sessionConfig, this)
             LiveModel.Protocol.BIDI_GENERATE_CONTENT -> BidiLiveClient(sessionConfig, this)
             LiveModel.Protocol.OPENAI_REALTIME -> OpenAIRealtimeClient(sessionConfig, this)
+            LiveModel.Protocol.OPENAI_LIVE -> OpenAILiveClient(sessionConfig, this)
             LiveModel.Protocol.ANTHROPIC_VISION,
             LiveModel.Protocol.OPENAI_COMPAT_VISION -> UniversalVisionClient(this, sessionConfig, this)
         }

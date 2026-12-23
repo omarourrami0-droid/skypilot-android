@@ -1,6 +1,7 @@
 package com.skypilot.agent.live
 
 import com.skypilot.agent.config.LiveModel
+import com.skypilot.agent.config.OpenAiLiveSettings
 import com.skypilot.agent.config.ThinkingLevel
 import org.json.JSONObject
 
@@ -17,6 +18,7 @@ data class LiveSessionConfig(
     val customModelId: String = "",
     val customBaseUrl: String = "",
     val openaiVoiceName: String = "marin",
+    val openaiLive: OpenAiLiveSettings = OpenAiLiveSettings(),
     val extraSecretsProvider: () -> List<String> = { emptyList() },
     /** False for unattended automations: no microphone, no speech output. */
     val voiceEnabled: Boolean = true

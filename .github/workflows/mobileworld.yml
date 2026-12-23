@@ -14,12 +14,24 @@ concurrency:
 
 env:
   MOBILEWORLD_COMMIT: 037938836d96cde6923da7052f1b529e2e5eb451
-  LIVE_MODEL: GEMINI_LIVE_1
 
 jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - model: OPENAI_GPT_LIVE_1_2
+            secret: OPENAI_API_KEY
+            backend: gpt-6.2-sol
+            tier: priority
+            effort: low
+            budget: "0.80"
+            tasks: AdjustBrightnessMaximumTask,CheckConferenceDurationTask,SetAlarmTask
+          - model: GEMINI_4_LIVE
+            secret: GEMINI_API_KEY
     steps:
       - uses: actions/checkout@v7
 
@@ -60,31 +72,37 @@ jobs:
       - name: Run the tasks
         id: run
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY: ${{ matrix.secret == 'GEMINI_API_KEY' && secrets.GEMINI_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ matrix.secret == 'OPENAI_API_KEY' && secrets.OPENAI_API_KEY || '' }}
+          OPENAI_BACKEND: ${{ matrix.backend }}
+          OPENAI_TIER: ${{ matrix.tier }}
+          OPENAI_EFFORT: ${{ matrix.effort }}
+          BUDGET_USD: ${{ matrix.budget }}
           SKYPILOT_STOPPED: /home/runner/mw/stopped.txt
         run: |
-          if [ -z "$GEMINI_API_KEY" ]; then echo "::warning::There is no GEMINI_API_KEY secret yet, so no task was run."; exit 0; fi
-          TASKS=$(grep -vE '^\s*(#|$)' tools/mobileworld/tasks.txt | paste -sd, -)
-          cd ~/mw && uv run mw eval --agent_type ./skypilot_agent.py --model_name "$LIVE_MODEL" --task "${TASKS:-ALL}" \
+          if [ -z "$GEMINI_API_KEY$OPENAI_API_KEY" ]; then echo "::warning::There is no ${{ matrix.secret }} secret yet, so no task was run."; exit 0; fi
+          TASKS="${{ matrix.tasks }}"
+          [ -n "$TASKS" ] || TASKS=$(grep -vE '^\s*(#|$)' tools/mobileworld/tasks.txt | paste -sd, -)
+          cd ~/mw && uv run mw eval --agent_type ./skypilot_agent.py --model_name "${{ matrix.model }}" --task "${TASKS:-ALL}" \
             --max_round 50 --step_wait_time 0.2 --auto-retry 0 --log_file_root traj_logs/skypilot || echo "eval ended with $?"
           [ ! -f stopped.txt ] || echo "::warning::Stopped early: $(cat stopped.txt)"
 
       - name: Take the key out of every file that is kept
         if: always()
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          KEYS: "${{ secrets.GEMINI_API_KEY }} ${{ secrets.OPENAI_API_KEY }}"
         run: |
           mkdir -p ~/mw/traj_logs; docker exec "$BOX" cat /var/log/server.log > ~/mw/traj_logs/server.log 2>/dev/null || true
-          if [ -n "$GEMINI_API_KEY" ]; then
-            grep -rlF -- "$GEMINI_API_KEY" ~/mw/traj_logs | while read -r f; do KEY="$GEMINI_API_KEY" perl -pi -e 's/\Q$ENV{KEY}\E/[key]/g' "$f"; done
-            if grep -rqF -- "$GEMINI_API_KEY" ~/mw/traj_logs; then echo "key still present"; rm -rf ~/mw/traj_logs; exit 1; fi
-          fi
+          for K in $KEYS; do
+            grep -rlF -- "$K" ~/mw/traj_logs | while read -r f; do KEY="$K" perl -pi -e 's/\Q$ENV{KEY}\E/[key]/g' "$f"; done
+            if grep -rqF -- "$K" ~/mw/traj_logs; then echo "a key is still present"; rm -rf ~/mw/traj_logs; exit 1; fi
+          done
           cd ~/mw && find traj_logs -name result.txt | sort | while read -r f; do echo "$(basename "$(dirname "$f")"): $(tr '\n' ' ' < "$f")"; done | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mobileworld-${{ github.run_number }}
+          name: mobileworld-${{ matrix.model }}-${{ github.run_number }}
           path: ~/mw/traj_logs
           retention-days: 30
           if-no-files-found: ignore

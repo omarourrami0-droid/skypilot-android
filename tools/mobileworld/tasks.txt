@@ -7,3 +7,8 @@ CheckConferenceAndSendSmsTask1
 CountFileLinesTask
 CheckEventTimeTask
 MastodonFollowTask
+AdjustBrightnessMaximumTask
+AdjustBrightnessMinimumTask
+SetAlarmTask
+OpenFlightModeTask
+ScheduleCoffeeTimeViaSmsTask
