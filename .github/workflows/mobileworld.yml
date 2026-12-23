@@ -23,16 +23,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - model: OPENAI_GPT_LIVE_1_2
-            secret: OPENAI_API_KEY
-            backend: gpt-6.2-sol
-            tier: priority
-            effort: low
-            budget: "0.80"
-            tasks: AdjustBrightnessMaximumTask,CheckConferenceDurationTask,SetAlarmTask
           - model: GEMINI_4_LIVE
             secret: GEMINI_API_KEY
-            thinking: low
+          # Costs money. Put it back only after the owner has agreed to the sum in "budget" (dollars for the whole run):
+          # - model: OPENAI_GPT_LIVE_1_2
+          #   secret: OPENAI_API_KEY
+          #   backend: gpt-6.2-sol
+          #   tier: priority
+          #   effort: low
+          #   budget: "0.80"
+          #   tasks: AdjustBrightnessMaximumTask,CheckConferenceDurationTask,SetAlarmTask
     steps:
       - uses: actions/checkout@v7
 

@@ -186,7 +186,11 @@ class SkyPilotAgent(BaseAgent):
         took = time.time() - self.began
         self.used["voice_s"] += int(max(self.voice, took))
         self.began, self.voice = time.time(), 0
+        # Three tasks in a row without a single step are no failures of the model: something is broken, and going on tells nothing.
+        self.used["idle"] = 0 if self.count else self.used.get("idle", 0) + 1
         json.dump(self.used, open(LEDGER, "w"))
+        if self.used["idle"] >= 3:
+            self.trouble = f"three tasks without a step, last words: {text[:200]}"
         logger.info(f"SkyPilot ended ({why}) after {self.count} steps and {took:.0f} s: {text} | {self.used}" + (f" the run about ${self.cost():.3f}" if self.keys["openai_key"] else ""))
         return f"{why}: {text}", JSONAction(action_type=ANSWER, text=text)
 
