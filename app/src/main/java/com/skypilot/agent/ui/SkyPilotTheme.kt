@@ -36,7 +36,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -68,9 +71,14 @@ data class CockpitSemanticColors(
     val surface1: Color = Color.Unspecified,
     val surface2: Color = Color.Unspecified,
     val surface3: Color = Color.Unspecified,
-    val orbDeep: Color = Color.Unspecified,
-    val orbLight: Color = Color.Unspecified,
     val text2: Color = Color.Unspecified,
+    /** Field colour while SkyPilot works. */
+    val go: Color = Color.Unspecified,
+    val onGo: Color = Color.Unspecified,
+    val onGoMuted: Color = Color.Unspecified,
+    /** Field colour while it waits for the user. */
+    val hold: Color = Color.Unspecified,
+    val onHold: Color = Color.Unspecified,
     val onLiveActive: Color = Color.White
 )
 
@@ -130,27 +138,27 @@ fun TextStyle.tabular(): TextStyle = copy(fontFeatureSettings = "tnum")
 
 const val TabularNumerals = "tnum"
 
-val SkyPilotLatinFontFamily = FontFamily(
-    Font(R.font.ibm_plex_sans_regular, FontWeight.Normal),
-    Font(R.font.ibm_plex_sans_medium, FontWeight.Medium),
-    Font(R.font.ibm_plex_sans_semibold, FontWeight.SemiBold),
-    // No Bold file is bundled: map Bold to SemiBold so it never falls back to system Roboto.
-    Font(R.font.ibm_plex_sans_semibold, FontWeight.Bold)
+/** Readex Pro covers Latin and Arabic in one design, so mixed sentences keep one voice. */
+@OptIn(ExperimentalTextApi::class)
+private fun readex(weight: FontWeight) = Font(
+    R.font.readex_pro,
+    weight = weight,
+    variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight))
 )
 
-val SkyPilotArabicFontFamily = FontFamily(
-    Font(R.font.ibm_plex_sans_arabic_regular, FontWeight.Normal),
-    Font(R.font.ibm_plex_sans_arabic_medium, FontWeight.Medium),
-    Font(R.font.ibm_plex_sans_arabic_semibold, FontWeight.SemiBold),
-    Font(R.font.ibm_plex_sans_arabic_semibold, FontWeight.Bold)
+val SkyPilotFontFamily = FontFamily(
+    readex(FontWeight.Normal),
+    readex(FontWeight.Medium),
+    readex(FontWeight.SemiBold),
+    readex(FontWeight.Bold)
 )
 
 /**
- * Three body sizes (16 / 14 / 13) plus display steps (28 and 22). Nothing below 13sp.
+ * Three body sizes (16 / 14 / 13) plus display steps (32, 28 and 22). Nothing below 13sp.
  * Arabic gets zero negative tracking (it breaks cursive joins) and 2sp more leading for diacritics.
  */
 private fun flightDeckTypography(isArabic: Boolean): Typography {
-    val family = if (isArabic) SkyPilotArabicFontFamily else SkyPilotLatinFontFamily
+    val family = SkyPilotFontFamily
     val lead = if (isArabic) 2 else 0
     val displayTracking = if (isArabic) 0.em else (-0.02).em
     fun style(size: Int, line: Int, weight: FontWeight, tracking: androidx.compose.ui.unit.TextUnit = 0.em) = TextStyle(
@@ -158,10 +166,11 @@ private fun flightDeckTypography(isArabic: Boolean): Typography {
         fontSize = size.sp,
         lineHeight = (line + lead).sp,
         fontWeight = weight,
-        letterSpacing = tracking
+        letterSpacing = tracking,
+        textDirection = TextDirection.Content
     )
     return Typography(
-        displaySmall = style(28, 34, FontWeight.SemiBold, displayTracking),
+        displaySmall = style(32, 40, FontWeight.SemiBold, displayTracking),
         headlineLarge = style(28, 34, FontWeight.SemiBold, displayTracking),
         headlineMedium = style(28, 34, FontWeight.SemiBold, displayTracking),
         headlineSmall = style(22, 28, FontWeight.Medium, displayTracking),
@@ -242,9 +251,12 @@ private fun SkyPilotPalette.Scheme.toSemantic(): CockpitSemanticColors = Cockpit
     surface1 = Color(surface1),
     surface2 = Color(surface2),
     surface3 = Color(surface3),
-    orbDeep = Color(orbDeep),
-    orbLight = Color(orbLight),
     text2 = Color(text2),
+    go = Color(go),
+    onGo = Color(onGo),
+    onGoMuted = Color(onGoMuted),
+    hold = Color(hold),
+    onHold = Color(onHold),
     onLiveActive = Color(onAntiCollision)
 )
 

@@ -4,23 +4,27 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.provider.ContactsContract
+import android.telephony.PhoneNumberUtils
+import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import java.text.Normalizer
+import java.util.Locale
 
 data class ResolvedContact(
     val name: String,
     val rawNumber: String,
-    val moroccanNormalized: String,
+    /** International format when known, otherwise the number as saved. */
+    val number: String,
     val whatsappDigits: String,
     val score: Int,
     val source: String
 )
 
 /**
- * Arabic <-> Latin fuzzy contact matcher & Moroccan phone number normalizer:
+ * Arabic <-> Latin fuzzy contact matcher & phone number normalizer:
  * - Resolves encrypted memory aliases first (e.g. "ماما" -> saved number/name)
  * - Transliterates Arabic/Darija names to phonetic Latin skeletons ("محمد" <-> "Mohamed"/"Med", "فاطمة" <-> "Fatima", "عمر" <-> "Omar")
- * - Normalizes Moroccan numbers 06/07/05 -> +2126/+2127/+2125 and WhatsApp wa.me digits
+ * - Converts local numbers to international format using the country of the SIM
  */
 object ContactResolver {
 
@@ -54,21 +58,44 @@ object ContactResolver {
         "حسام" to listOf("hossam", "houssam")
     )
 
-    fun normalizeMoroccanPhone(raw: String): Pair<String, String> {
-        val cleaned = raw.trim().replace(Regex("""[\s\-().]"""), "")
-        val digitsOnly = cleaned.filter { it.isDigit() }
-        if (digitsOnly.isEmpty()) return raw to ""
+    /** ISO country used to read numbers written without a country code: SIM first, then network, then locale. */
+    fun defaultCountry(context: Context): String {
+        val tm = context.getSystemService(TelephonyManager::class.java)
+        return listOf(tm?.simCountryIso, tm?.networkCountryIso, Locale.getDefault().country)
+            .firstOrNull { !it.isNullOrBlank() }.orEmpty().uppercase(Locale.ROOT)
+    }
 
-        val intlDigits = when {
-            cleaned.startsWith("+") -> digitsOnly
-            digitsOnly.startsWith("00") && digitsOnly.length > 4 -> digitsOnly.substring(2)
-            digitsOnly.length == 10 && (digitsOnly.startsWith("06") || digitsOnly.startsWith("07") || digitsOnly.startsWith("05")) ->
-                "212" + digitsOnly.substring(1)
-            digitsOnly.length == 9 && (digitsOnly.startsWith("6") || digitsOnly.startsWith("7") || digitsOnly.startsWith("5")) ->
-                "212$digitsOnly"
-            else -> digitsOnly
-        }
-        return "+$intlDigits" to intlDigits
+    /**
+     * Returns the number to dial and the digits WhatsApp needs. A number that is not valid in [countryIso] (a short code,
+     * a foreign local format) is kept exactly as written and gets no WhatsApp digits: guessing a prefix reaches a stranger.
+     */
+    fun normalizePhone(
+        raw: String,
+        countryIso: String,
+        toE164: (String, String) -> String? = PhoneNumberUtils::formatNumberToE164
+    ): Pair<String, String> {
+        val cleaned = raw.trim().replace(Regex("""[^\d+*#]"""), "")
+        val international = when {
+            cleaned.startsWith("+") -> cleaned
+            cleaned.startsWith("00") && cleaned.length > 8 -> "+" + cleaned.drop(2)
+            else -> toE164(cleaned, countryIso)
+        } ?: return cleaned to ""
+        return international to international.filter { it.isDigit() }
+    }
+
+    /** True when a recipient is a number rather than a contact whose name contains a digit ("Ali 2"). */
+    fun looksLikeNumber(text: String): Boolean = text.any { it.isDigit() } && text.none { it.isLetter() }
+
+    /**
+     * The one contact a message or call should go to. Null [ContactChoice.contact] with candidates means the match is
+     * ambiguous and the owner has to choose.
+     */
+    data class ContactChoice(val contact: ResolvedContact?, val candidates: List<ResolvedContact>)
+
+    fun choose(matches: List<ResolvedContact>): ContactChoice {
+        val best = matches.firstOrNull() ?: return ContactChoice(null, emptyList())
+        val rivals = matches.filter { best.score - it.score < AMBIGUITY_MARGIN }
+        return ContactChoice(best.takeIf { rivals.size == 1 && best.score >= MIN_CONFIDENT_SCORE }, matches)
     }
 
     fun phoneticSkeleton(input: String): String {
@@ -124,13 +151,14 @@ object ContactResolver {
         if (qDigits.length >= 4 && cDigits.contains(qDigits)) return 100
 
         if (name == q) return 100
-        if (name.startsWith(q) || name.contains(q)) return 90
+        // Whole words only: "ali" must not match "Khalid".
+        if (containsWords(name, q)) return 90
 
         // Check known Arabic/Darija aliases
         val expanded = commonAliases[q].orEmpty()
         for (alias in expanded) {
             if (name == alias) return 96
-            if (name.contains(alias)) return 86
+            if (containsWords(name, alias)) return 86
         }
 
         // Phonetic Arabic <-> Latin skeleton matching
@@ -138,13 +166,13 @@ object ContactResolver {
         val cSkel = phoneticSkeleton(name)
         if (qSkel.isEmpty() || cSkel.isEmpty()) return 0
         if (cSkel == qSkel) return 92
-        if (cSkel.startsWith(qSkel) || cSkel.contains(qSkel)) return 82
+        if (containsWords(cSkel, qSkel)) return 82
 
         // Token-level match
         val qTokens = qSkel.split(" ").filter { it.length >= 2 }
         val cTokens = cSkel.split(" ").filter { it.length >= 2 }
         if (qTokens.isNotEmpty() && cTokens.isNotEmpty()) {
-            val hits = qTokens.count { qt -> cTokens.any { ct -> ct.contains(qt) || levenshtein(qt, ct) <= 1 } }
+            val hits = qTokens.count { qt -> cTokens.any { ct -> ct == qt || (minOf(qt.length, ct.length) >= 4 && levenshtein(qt, ct) <= 1) } }
             if (hits == qTokens.size) return 78
             if (hits > 0) return 60
         }
@@ -154,6 +182,8 @@ object ContactResolver {
         val sim = ((1.0 - dist.toDouble() / maxLen) * 100).toInt()
         return if (sim >= 68) sim else 0
     }
+
+    private fun containsWords(text: String, words: String): Boolean = " $text ".contains(" $words ")
 
     fun resolve(
         context: Context,
@@ -165,11 +195,12 @@ object ContactResolver {
         if (q.isEmpty()) return emptyList()
 
         val found = ArrayList<ResolvedContact>()
+        val country = defaultCountry(context)
 
         // 1. Direct phone number input
         val rawDigits = q.filter { it.isDigit() }
         if (rawDigits.length >= 8 && q.none { it.isLetter() }) {
-            val (norm, wa) = normalizeMoroccanPhone(q)
+            val (norm, wa) = normalizePhone(q, country)
             found.add(ResolvedContact(q, q, norm, wa, 100, "direct_number"))
             return found
         }
@@ -177,14 +208,14 @@ object ContactResolver {
         // 2. Check encrypted memory aliases first (e.g. key="ماما" value="+2126..." or "Fatima")
         val expandedQueries = LinkedHashSet<String>().apply { add(q) }
         for ((k, v) in memoryNotes) {
-            val sc = matchScore(q, k, v)
+            val sc = matchScore(q, k, "")
             if (sc >= 75) {
-                val vDigits = v.filter { it.isDigit() }
-                if (vDigits.length >= 8) {
-                    val (norm, wa) = normalizeMoroccanPhone(v)
+                if (PHONE_NOTE.matches(v.trim())) {
+                    val (norm, wa) = normalizePhone(v, country)
                     found.add(ResolvedContact(k, v, norm, wa, 99, "memory"))
                 } else {
-                    expandedQueries.add(v)
+                    // Only a note that is nothing but a name can be an alias; "birthday 12/05" is not one.
+                    if (v.none { it.isDigit() } && v.length <= 40) expandedQueries.add(v)
                 }
             }
         }
@@ -207,7 +238,7 @@ object ContactResolver {
                         bestScore = maxOf(bestScore, matchScore(eq, name, num))
                     }
                     if (bestScore >= 60) {
-                        val (norm, wa) = normalizeMoroccanPhone(num)
+                        val (norm, wa) = normalizePhone(num, country)
                         if (seenNumbers.add(wa.ifEmpty { num })) {
                             found.add(ResolvedContact(name, num, norm, wa, bestScore, "contacts"))
                         }
@@ -218,6 +249,10 @@ object ContactResolver {
 
         return found.sortedByDescending { it.score }.take(limit)
     }
+
+    private const val AMBIGUITY_MARGIN = 5
+    private const val MIN_CONFIDENT_SCORE = 75
+    private val PHONE_NOTE = Regex("""\+?\d[\d\s().-]{6,}\d""")
 
     private fun levenshtein(a: String, b: String): Int {
         if (a == b) return 0

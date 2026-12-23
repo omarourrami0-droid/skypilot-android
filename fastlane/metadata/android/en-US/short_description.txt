@@ -1,1 +1,1 @@
-On-device Android AI phone pilot: Gemini Live, OpenAI, Claude & local Ollama
+Talk to your phone and it does the tapping. Works with a free Gemini key.

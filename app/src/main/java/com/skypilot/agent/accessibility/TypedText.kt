@@ -1,0 +1,29 @@
+package com.skypilot.agent.accessibility
+
+/** Compares what a field shows with what was meant to be typed. "Contains it" is not enough: extra words get sent too. */
+object TypedText {
+    enum class Match { EXACT, REFORMATTED, EXTRA, DIFFERENT }
+
+    fun compare(shown: String, wanted: String): Match {
+        val a = tidy(shown)
+        val b = tidy(wanted)
+        return when {
+            a == b -> Match.EXACT
+            core(b).isNotEmpty() && core(a) == core(b) -> Match.REFORMATTED // phone numbers, cards, capitals
+            b.isNotEmpty() && a.contains(b) -> Match.EXTRA
+            else -> Match.DIFFERENT
+        }
+    }
+
+    private val placeholders = setOf(
+        "message", "message yourself", "type a message", "write a message", "text message", "search", "aa",
+        "رسالة", "اكتب رسالة", "راسل نفسك", "بحث", "ابحث",
+        "envoyer un message", "écrire un message", "saisir un message", "rechercher"
+    )
+
+    fun looksLikePlaceholder(shown: String): Boolean = tidy(shown).trimEnd('.', '…').lowercase() in placeholders
+
+    private fun tidy(s: String) = s.replace('\u00A0', ' ').replace(Regex("[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]"), "").trim()
+
+    private fun core(s: String) = s.filter { it.isLetterOrDigit() }.lowercase()
+}

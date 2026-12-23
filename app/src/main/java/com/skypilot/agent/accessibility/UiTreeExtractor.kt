@@ -84,6 +84,26 @@ data class ScreenSnapshot(
     val structuralHash: Int,
     val sensitiveRectsPx: List<Rect> = emptyList()
 ) {
+    /** Drops what lies under the open keyboard (a tap there would press a key), keeping the navigation bar. */
+    fun withoutCovered(keyboard: Rect): ScreenSnapshot = copy(
+        elements = elements.filterNot {
+            it.normCenterY < 950 && it.normCenterY * screenHeight / 1000 in keyboard.top..keyboard.bottom
+        },
+        structuralHash = structuralHash * 31 + 1
+    )
+
+    /** True when the app on screen exposes no named control: only system bars and edge handles are left. */
+    fun controlsUnreadable(): Boolean = elements.none {
+        it.normTop > 40 && it.normBottom < 935 && (it.text.isNotBlank() || it.contentDesc.isNotBlank())
+    }
+
+    /** What the focused (or only) text field holds; null when it is empty, a password, or not certain which one. */
+    fun typedInput(): String? {
+        val fields = elements.filter { it.editable && !it.isPassword }
+        val field = fields.firstOrNull { it.focused } ?: fields.singleOrNull() ?: return null
+        return field.text.takeIf { it.isNotBlank() && it != field.hint }?.take(200)
+    }
+
     fun toSummaryJson(): JSONObject = JSONObject().apply {
         put("epoch", epoch)
         put("app_package", packageName)
@@ -252,6 +272,13 @@ object UiTreeExtractor {
         return 0
     }
 
+    /** A text field counts as a target only when its name matches; its content is merely what somebody typed. */
+    fun matchBonus(editable: Boolean, clickable: Boolean, namedByItself: Boolean): Int = when {
+        editable && !namedByItself -> -60
+        clickable || editable -> 8
+        else -> 0
+    }
+
     /**
      * Searches the ENTIRE live visible Accessibility tree (no 128-element cap) for elements matching [query].
      * Ranked by match quality, interactivity, and compact bounds so exact buttons & board squares win.
@@ -309,7 +336,8 @@ object UiTreeExtractor {
                         val clickable = node.isClickable || node.isCheckable
                         val editable = node.isEditable
                         val areaBonus = if (rect.width() < w * 0.7f && rect.height() < h * 0.35f) 6 else 0
-                        val interactBonus = if (clickable || editable) 8 else 0
+                        // "My Mom" typed into a search field is not the contact "My Mom" below it.
+                        val interactBonus = matchBonus(editable, clickable, namedByItself = labelMatchScore(desc, normQuery, exact) > 0 || labelMatchScore(hint, normQuery, exact) > 0)
                         val nL = ((rect.left.coerceIn(0, w) * 1000f) / w).toInt().coerceIn(0, 1000)
                         val nT = ((rect.top.coerceIn(0, h) * 1000f) / h).toInt().coerceIn(0, 1000)
                         val nR = ((rect.right.coerceIn(0, w) * 1000f) / w).toInt().coerceIn(0, 1000)
@@ -573,6 +601,23 @@ object UiTreeExtractor {
         return chosen.toMutableList()
     }
 
+    /** The first two texts inside a clickable row, leaving out controls that can be pressed on their own. */
+    private fun wordsInside(row: AccessibilityNodeInfo): String {
+        val words = ArrayList<String>(2)
+        fun look(node: AccessibilityNodeInfo, depth: Int) {
+            for (i in 0 until node.childCount) {
+                if (words.size == 2 || depth > 5) return
+                val child = try { node.getChild(i) } catch (_: IllegalStateException) { null } ?: continue
+                if (!child.isVisibleToUser || child.isClickable || child.isEditable || isSensitiveNode(child)) continue
+                val word = sanitizeUntrustedUiText((child.text ?: child.contentDescription)?.toString().orEmpty())
+                if (word.isNotEmpty() && word !in words) words.add(word.take(48))
+                look(child, depth + 1)
+            }
+        }
+        look(row, 0)
+        return words.joinToString(", ")
+    }
+
     private fun traverse(
         node: AccessibilityNodeInfo,
         screenW: Int,
@@ -591,9 +636,14 @@ object UiTreeExtractor {
             rect.right > 0 && rect.bottom > 0 &&
             rect.left < screenW && rect.top < screenH
 
-        val text = sanitizeUntrustedUiText(node.text?.toString().orEmpty())
-        val desc = sanitizeUntrustedUiText(node.contentDescription?.toString().orEmpty())
-        val hint = sanitizeUntrustedUiText(node.hintText?.toString().orEmpty())
+        // A placeholder is not content: shown as text it was repeated in front of what the user wanted to write.
+        val placeholder = node.isEditable && (node.isShowingHintText || TypedText.looksLikePlaceholder(node.text?.toString().orEmpty()))
+        val text = if (placeholder) "" else sanitizeUntrustedUiText(node.text?.toString().orEmpty())
+        // A list row usually has no words of its own, only its children do: without them the model sees "contact_row_container".
+        val desc = sanitizeUntrustedUiText(node.contentDescription?.toString().orEmpty()).ifEmpty {
+            if (text.isEmpty() && node.isClickable && !node.isEditable && rect.height() < screenH * 0.3f) wordsInside(node) else ""
+        }
+        val hint = sanitizeUntrustedUiText(node.hintText?.toString().orEmpty().ifEmpty { if (placeholder) node.text?.toString().orEmpty() else "" })
         val viewId = node.viewIdResourceName.orEmpty()
         val cls = node.className?.toString().orEmpty()
         val clickable = node.isClickable || node.isCheckable

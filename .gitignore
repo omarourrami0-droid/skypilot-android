@@ -28,3 +28,6 @@ secrets.properties
 Thumbs.db
 *.swp
 *.log
+
+.kotlin/
+__pycache__/

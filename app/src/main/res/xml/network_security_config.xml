@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false">
+    <!--
+        Plain http is needed for self-hosted Ollama / LM Studio / vLLM servers on the local network, and this file cannot
+        express address ranges. SecureHttpClient.validateEndpointUrl() is what limits http to loopback and private
+        addresses; every built-in cloud provider below stays https only.
+    -->
+    <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
@@ -47,12 +52,6 @@
         </pin-set>
     </domain-config>
 
-    <!-- Loopback cleartext is allowed solely for opt-in self-hosted Ollama / LM Studio / vLLM servers -->
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">127.0.0.1</domain>
-        <domain includeSubdomains="false">localhost</domain>
-        <domain includeSubdomains="false">10.0.2.2</domain>
-    </domain-config>
     <debug-overrides>
         <trust-anchors>
             <certificates src="user" />

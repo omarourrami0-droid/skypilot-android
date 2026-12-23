@@ -5,13 +5,6 @@ import android.util.Log
 import com.skypilot.agent.i18n.AppStrings
 import com.skypilot.agent.security.SecretRedactor
 import com.skypilot.agent.security.SecureHttpClient
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -42,7 +35,6 @@ class OpenAIRealtimeClient(
 ) : LiveSessionClient {
 
     private val okHttp = SecureHttpClient.buildWebSocketClient()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val connected = AtomicBoolean(false)
     private val closedByUser = AtomicBoolean(false)
     private val lastVideoSentAt = AtomicLong(0L)
@@ -56,8 +48,10 @@ class OpenAIRealtimeClient(
     @Volatile
     private var sessionId: String? = null
 
-    @Volatile
-    private var responseCreateJob: Job? = null
+    private val turnLock = Any()
+    private val unansweredCalls = HashSet<String>()
+    private var responseActive = false
+    private var responseWanted = false
 
     private fun isCurrentSocket(webSocket: WebSocket): Boolean =
         synchronized(socketLock) { webSocket === ws }
@@ -90,6 +84,11 @@ class OpenAIRealtimeClient(
 
         synchronized(imageLock) {
             imageItemIds.clear()
+        }
+        synchronized(turnLock) {
+            unansweredCalls.clear()
+            responseActive = false
+            responseWanted = false
         }
 
         synchronized(socketLock) {
@@ -132,6 +131,11 @@ class OpenAIRealtimeClient(
                         val tag = if (code != null) "${config.model.displayName} $code" else config.model.displayName
                         listener.onError(AppStrings.wsErrorMsg(tag, msg, config.uiLanguageProvider()))
                     }
+                }
+
+                /** Without an answer to the server's goodbye, [onClosed] never comes. */
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(1000, null)
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -270,13 +274,21 @@ class OpenAIRealtimeClient(
                         JSONObject()
                     }
                     if (callId.isNotEmpty() && name.isNotEmpty()) {
+                        synchronized(turnLock) { unansweredCalls.add(callId) }
                         listener.onToolCall(ToolCallRequest(callId, name, args))
                     }
                 }
             }
 
+            "response.created" -> synchronized(turnLock) { responseActive = true }
+
             "response.done" -> {
-                listener.onStatusChanged("idle")
+                val taskOver = synchronized(turnLock) {
+                    responseActive = false
+                    unansweredCalls.isEmpty() && !responseWanted
+                }
+                requestResponseIfReady()
+                if (taskOver) listener.onStatusChanged("idle")
             }
 
             "error" -> {
@@ -290,7 +302,19 @@ class OpenAIRealtimeClient(
                 }
                 Log.e(TAG, "OpenAI Realtime error [$code]: $msg")
                 val tag = if (code.isNotBlank()) "OpenAI $code" else "OpenAI"
-                listener.onError(AppStrings.wsErrorMsg(tag, msg, config.uiLanguageProvider()))
+                val shown = AppStrings.wsErrorMsg(tag, msg, config.uiLanguageProvider())
+                when {
+                    code == "conversation_already_has_active_response" -> synchronized(turnLock) {
+                        responseActive = true
+                        responseWanted = true
+                    }
+                    // A dropped socket arrives through onFailure/onClosed; only errors that end the session belong here.
+                    code in SESSION_ENDING_ERRORS || !connected.get() -> listener.onError(shown)
+                    else -> {
+                        synchronized(turnLock) { responseActive = false }
+                        listener.onTurnFailed(shown)
+                    }
+                }
             }
         }
     }
@@ -374,9 +398,7 @@ class OpenAIRealtimeClient(
                 .put("item", item)
                 .toString()
         )
-        if (sent) {
-            socket.send(JSONObject().put("type", "response.create").toString())
-        }
+        if (sent) wantResponse()
         return sent
     }
 
@@ -398,25 +420,43 @@ class OpenAIRealtimeClient(
             pushRollingImageFrame(jpeg)
         }
 
-        // Coalesce response.create briefly in case parallel tool calls finish back-to-back
-        responseCreateJob?.cancel()
-        responseCreateJob = scope.launch {
-            delay(110)
-            if (connected.get() && !closedByUser.get()) {
-                ws?.send(JSONObject().put("type", "response.create").toString())
+        synchronized(turnLock) { unansweredCalls.remove(outcome.callId) }
+        wantResponse()
+    }
+
+    private fun wantResponse() {
+        synchronized(turnLock) { responseWanted = true }
+        requestResponseIfReady()
+    }
+
+    /** The API allows one response at a time, and only once every tool call of the previous one is answered. */
+    private fun requestResponseIfReady() {
+        val send = synchronized(turnLock) {
+            val ready = responseWanted && !responseActive && unansweredCalls.isEmpty() && connected.get()
+            if (ready) {
+                responseWanted = false
+                responseActive = true
             }
+            ready
         }
+        if (send) ws?.send(JSONObject().put("type", "response.create").toString())
+    }
+
+    override fun cancelTurn() {
+        val active = synchronized(turnLock) {
+            responseWanted = false
+            responseActive
+        }
+        if (active) ws?.send(JSONObject().put("type", "response.cancel").toString())
     }
 
     override fun disconnect(cleanComplete: Boolean) {
         closedByUser.set(true)
-        responseCreateJob?.cancel()
         val socket = detachCurrentSocket()
         try {
             socket?.close(1000, "user_stop")
         } catch (_: Throwable) {}
         connected.set(false)
-        scope.cancel()
         okHttp.dispatcher.executorService.shutdown()
     }
 
@@ -426,6 +466,9 @@ class OpenAIRealtimeClient(
         private const val TAG = "OpenAIRealtimeClient"
         private const val WS_BASE = "wss://api.openai.com/v1/realtime"
         private const val MAX_ROLLING_IMAGES = 2
+        private val SESSION_ENDING_ERRORS = setOf(
+            "invalid_api_key", "insufficient_quota", "model_not_found", "session_expired"
+        )
 
         /**
          * Linear 16-bit little-endian PCM upsampler from 16 kHz -> 24 kHz (exact 2:3 sample ratio).

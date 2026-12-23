@@ -4,8 +4,8 @@
     <string name="accessibility_service_label">SkyPilot AI Control</string>
     <string name="accessibility_service_description">Grants SkyPilot live screen vision, touch control, typing, local unlock, and full app automation from voice or text commands.</string>
     <string name="notification_service_label">SkyPilot Notifications</string>
-    <string name="widget_description">Instant launch for SkyPilot 3.0 voice pilot, screen inspection, and phone status from your home screen.</string>
-    <string name="widget_title_text">SkyPilot 3.0 • AI Phone Pilot</string>
+    <string name="widget_description">Instant launch for SkyPilot voice pilot, screen inspection, and phone status from your home screen.</string>
+    <string name="widget_title_text">SkyPilot • AI Phone Pilot</string>
     <string name="widget_btn_start_text">Voice Launch</string>
     <string name="widget_btn_screen_text">Inspect Screen</string>
     <string name="widget_btn_status_text">Phone Status</string>
