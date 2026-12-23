@@ -27,7 +27,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - A touch right after a window opened could land beside the button while the window was still sliding in.
 - The controls of a task's film covered the buttons below it. A touch on the film now plays or pauses it, and a line moves through it.
 - A text message that was written but not sent counted as sent.
-- The same alarm could be set several times in one task.
+- In one task the same message could be sent twice and the same alarm set several times.
 - SkyPilot now knows the phone's date, and does not write next year's.
 - Numbers typed into a time picker were taken for not typed, and typed again.
 - "Set a timer but do not start it" started it.

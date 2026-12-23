@@ -9,6 +9,9 @@ from skypilot_agent import PKG, RECEIVER, SkyPilotAgent
 
 env = AndroidEnvClient("http://localhost:6800", "emulator-5554", step_wait_time=0.2)
 env.switch_suite_family("mobile_world")
+tasks = env.get_suite_task_list(enable_mcp=False, enable_user_interaction=False)
+print(len(tasks), "GUI-only tasks")
+open("all_tasks.txt", "w").write("\n".join(tasks) + "\n")
 print("goal:", env.get_task_goal(task_type="AdjustBrightnessMaximumTask"))
 env.initialize_task(task_name="AdjustBrightnessMaximumTask")
 agent = SkyPilotAgent(env=env)

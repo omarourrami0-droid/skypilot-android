@@ -109,7 +109,7 @@ class PhoneToolExecutor(
         skills = SkillStore(context, prefs).enabled()
         skillGiven.clear()
         sequencesDone.clear()
-        clocksSet.clear()
+        doneOnce.clear()
         loopDetector.reset()
         lastDeliveredSnap = null
     }
@@ -117,7 +117,7 @@ class PhoneToolExecutor(
     fun resetLoopGuard() {
         loopDetector.reset()
         sequencesDone.clear()
-        clocksSet.clear()
+        doneOnce.clear()
         replans = 0
     }
 
@@ -245,7 +245,8 @@ class PhoneToolExecutor(
             )
         }
 
-        val outcome = try {
+        val once = onceKey(request)
+        val outcome = if (once != null && once in doneOnce) alreadyDone(request) else try {
             when (request.name) {
                 "see_screen" -> handleSeeScreen(request)
                 "read_screen_text" -> handleReadScreenText(request)
@@ -304,6 +305,8 @@ class PhoneToolExecutor(
             Log.e(TAG, "Tool ${request.name} threw: ${t.message}", t)
             errorOutcome(request, "Tool error: ${t.message ?: t.javaClass.simpleName}")
         }
+
+        if (once != null && outcome.resultJson.optBoolean("ok") && outcome.resultJson.optBoolean("verified")) doneOnce.add(once)
 
         if (pictureVersion != pictureBefore && outcome.resultJson.has("screen_changed") && !outcome.resultJson.optBoolean("screen_changed")) {
             outcome.resultJson.put("screen_changed", true)
@@ -2619,18 +2622,34 @@ class PhoneToolExecutor(
         )
     }
 
-    /** Alarms and timers this task has set: asking twice for the same one would ring twice. */
-    private val clocksSet = java.util.Collections.synchronizedSet(HashSet<String>())
+    /**
+     * What this task has already done and must not do twice: a second look at a screen that shows no trace of it once made a model
+     * send the same message again and set the same alarm five times. A new request of the owner starts afresh.
+     */
+    private val doneOnce = java.util.Collections.synchronizedSet(HashSet<String>())
 
-    private fun alreadySet(req: ToolCallRequest, what: String) = okOutcome(
-        req, JSONObject().put("ok", true).put("verified", true).put("already_set", true).put("note", "$what was already set in this task. It works although this screen does not show it. Do not set it again.")
+    private fun onceKey(req: ToolCallRequest): String? {
+        val a = req.arguments
+        return when (req.name) {
+            "set_alarm" -> "alarm ${a.optInt("hour", 7)}:${a.optInt("minute", 0)}"
+            "set_timer" -> "timer ${a.optInt("seconds", 60)}"
+            "send_sms", "whatsapp_send", "reply_notification" ->
+                "${req.name} ${a.optString(ARG_TO_NUMBER).ifEmpty { a.optString("recipient") + a.optString("notification_key") }} " +
+                    a.optString("message").ifEmpty { a.optString("reply_text") }.trim().lowercase()
+            "calendar_add" -> "calendar_add $a"
+            else -> null
+        }
+    }
+
+    private fun alreadyDone(req: ToolCallRequest) = okOutcome(
+        req, JSONObject().put("ok", true).put("verified", true).put("already_done", true)
+            .put("note", "This was already done in this task, and it worked, although this screen does not show it. Do not do it again. If nothing else is missing, report the result.")
     )
 
     private fun handleSetAlarm(req: ToolCallRequest): ToolCallOutcome {
         val hour = req.arguments.optInt("hour", 7).coerceIn(0, 23)
         val minute = req.arguments.optInt("minute", 0).coerceIn(0, 59)
         val label = req.arguments.optString("label", "SkyPilot")
-        if (!clocksSet.add("alarm $hour:$minute")) return alreadySet(req, "This alarm")
         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
             putExtra(AlarmClock.EXTRA_HOUR, hour)
             putExtra(AlarmClock.EXTRA_MINUTES, minute)
@@ -2652,7 +2671,6 @@ class PhoneToolExecutor(
     private fun handleSetTimer(req: ToolCallRequest): ToolCallOutcome {
         val seconds = req.arguments.optInt("seconds", 60).coerceAtLeast(1)
         val label = req.arguments.optString("label", "SkyPilot")
-        if (!clocksSet.add("timer $seconds")) return alreadySet(req, "This timer")
         val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
             putExtra(AlarmClock.EXTRA_LENGTH, seconds)
             putExtra(AlarmClock.EXTRA_MESSAGE, label)
