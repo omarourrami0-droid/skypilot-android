@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **It learns the way.** When a task is proved to be done, the buttons that led there are remembered, encrypted on the phone, and the model knows them next time. A shorter way replaces a longer one. Nothing is remembered from tasks in which something was typed, sent, called or read from the web. Settings show how much was learned, with a button to forget it.
 
 - **GPT Live 1.2.** OpenAI's newest voice model listens and speaks, and GPT-6.2 Sol does the work on the phone behind it. It needs a paid OpenAI key.
+- **Sliders** (font size, volume, filters) are moved to an exact value instead of being tapped at.
 - **Questions are worked out before they are answered,** and the second check looks at the working too.
 
 ### Changed
@@ -25,6 +26,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - A touch that a busy phone lost, such as one digit of a calculation, is noticed and made again.
 - A touch right after a window opened could land beside the button while the window was still sliding in.
 - The controls of a task's film covered the buttons below it. A touch on the film now plays or pauses it, and a line moves through it.
+- A text message that was written but not sent counted as sent.
+- The same alarm could be set several times in one task.
+- SkyPilot now knows the phone's date, and does not write next year's.
 - Numbers typed into a time picker were taken for not typed, and typed again.
 - "Set a timer but do not start it" started it.
 - With a floating video on the screen, SkyPilot took the video's app for the one you were working in.

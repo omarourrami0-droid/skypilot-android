@@ -8,6 +8,7 @@ import android.util.Log
 import com.skypilot.agent.config.LiveModel
 import com.skypilot.agent.config.OpenAiLiveSettings
 import com.skypilot.agent.config.SecurePrefs
+import com.skypilot.agent.config.ThinkingLevel
 import com.skypilot.agent.config.TrustLevel
 import com.skypilot.agent.security.SecureHttpClient
 import java.net.InetSocketAddress
@@ -41,6 +42,7 @@ internal object Benchmark {
         intent.getStringExtra("openai_key")?.let { prefs.openaiApiKey = it }
         prefs.openaiLive = prefs.openaiLive.let { OpenAiLiveSettings(intent.getStringExtra("backend") ?: it.backend, intent.getStringExtra("tier") ?: it.tier, intent.getStringExtra("effort") ?: it.effort) }
         prefs.model = LiveModel.valueOf(intent.getStringExtra("live_model") ?: LiveModel.GEMINI_LIVE_1.name)
+        intent.getStringExtra("thinking")?.let { prefs.thinkingLevel = ThinkingLevel.fromWire(it) }
         prefs.setupDone = true
         prefs.privacyConsentVersion = SecurePrefs.CURRENT_PRIVACY_CONSENT_VERSION
         prefs.trustLevel = TrustLevel.FULL_AUTHORITY

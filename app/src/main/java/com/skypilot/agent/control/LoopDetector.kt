@@ -35,7 +35,7 @@ class LoopDetector(private val windowSize: Int = 8) {
 
     private val guardedTools = setOf(
         "tap", "tap_element", "tap_text", "tap_sequence", "double_tap", "long_press",
-        "swipe", "scroll", "type_text", "press_key"
+        "swipe", "set_slider", "scroll", "type_text", "press_key"
     )
 
     fun reset() {
@@ -110,7 +110,7 @@ class LoopDetector(private val windowSize: Int = 8) {
         sameTarget = if (tool == lastTool && argsKey == lastArgs) sameTarget + 1 else 1
         lastTool = tool
         lastArgs = argsKey
-        if (sameTarget >= SAME_TARGET_LIMIT && tool !in setOf("swipe", "scroll")) {
+        if (sameTarget >= SAME_TARGET_LIMIT && tool !in setOf("swipe", "set_slider", "scroll")) {
             sameTarget = 0
             return escalate("The same $tool was done $SAME_TARGET_LIMIT times in a row.", screenHash)
         }

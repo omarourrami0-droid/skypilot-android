@@ -254,7 +254,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         private const val SPOKE_JUST_BEFORE_MS = 3_000L
 
         val TOUCHING_TOOLS = setOf(
-            "tap", "tap_element", "tap_text", "tap_sequence", "double_tap", "long_press", "swipe", "scroll", "type_text", "press_key",
+            "tap", "tap_element", "tap_text", "tap_sequence", "double_tap", "long_press", "swipe", "set_slider", "scroll", "type_text", "press_key",
             "open_app", "open_url", "open_settings_page", "navigate_to", "play_media", "toggle_setting", "whatsapp_send",
             "send_sms", "reply_notification", "calendar_add", "share_screenshot"
         )

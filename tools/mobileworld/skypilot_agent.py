@@ -45,9 +45,27 @@ class SkyPilotAgent(BaseAgent):
         self.keys = {"key": os.environ.get("GEMINI_API_KEY", ""), "openai_key": os.environ.get("OPENAI_API_KEY", "")}
         # Only for GPT Live: the model that works behind the voice, OpenAI's service tier, and how long it thinks.
         self.settings = {k: os.environ[f"OPENAI_{k.upper()}"] for k in ("backend", "tier", "effort") if os.environ.get(f"OPENAI_{k.upper()}")}
+        if os.environ.get("THINKING"):
+            self.settings["thinking"] = os.environ["THINKING"]
         SkyPilotAgent.used = getattr(SkyPilotAgent, "used", None) or {"in": 0, "cached": 0, "out": 0, "answers": 0, "voice_s": 0}
         self.box = container()
         self.log = None
+
+    def ensure_servers(self) -> None:
+        """Mastodon, Mattermost and the shop run in Docker inside the container. When that has died, their tasks cannot work for anyone."""
+        def alive():
+            return subprocess.run(["docker", "exec", self.box, "docker", "info"], capture_output=True).returncode == 0
+        if alive():
+            return
+        why = subprocess.run(["docker", "exec", self.box, "sh", "-c", "tail -5 /var/log/dockerd.err.log; free -m | head -2; df -h / | tail -1"], capture_output=True, text=True)
+        logger.warning(f"Docker inside the container is down, starting it again. {why.stdout[-900:]}")
+        subprocess.run(["docker", "exec", self.box, "sh", "-c", "rm -f /var/run/docker.pid; start-docker.sh"], capture_output=True, timeout=90)
+        for _ in range(20):
+            if alive():
+                logger.info("Docker inside the container is back")
+                return
+            time.sleep(2)
+        logger.error("Docker inside the container did not come back")
 
     def adb(self, *args, timeout=90) -> str:
         done = subprocess.run(["docker", "exec", self.box, "adb", "-s", "emulator-5554", *args], capture_output=True, timeout=timeout)
@@ -171,4 +189,6 @@ class SkyPilotAgent(BaseAgent):
             self.log = None
 
     def reset(self) -> None:
+        """After a task and before the next one is prepared."""
         self.stop_log()
+        self.ensure_servers()

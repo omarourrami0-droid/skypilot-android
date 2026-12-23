@@ -1225,6 +1225,46 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         return swipePx(x(now.coerceIn(0f, 1f)), box.exactCenterY(), end, box.exactCenterY(), 450L)
     }
 
+    /**
+     * Moves the slider that is called [label], stands right below that writing, or fills [bounds]. Returns where it stands
+     * afterwards, from 0 to 1, or null if there is no such slider.
+     */
+    suspend fun setSlider(label: String, bounds: Rect?, fraction: Float): Float? {
+        val sliders = ArrayList<AccessibilityNodeInfo>()
+        val writings = ArrayList<Rect>()
+        fun walk(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 40 || !node.isVisibleToUser) return
+            if (node.rangeInfo != null) sliders.add(node)
+            else if (label.isNotBlank() && node.text?.contains(label, ignoreCase = true) == true) writings.add(Rect().also { node.getBoundsInScreen(it) })
+            for (i in 0 until node.childCount) node.getChild(i)?.let { walk(it, depth + 1) }
+        }
+        windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.forEach { w -> w.root?.let { walk(it, 0) } }
+        fun box(n: AccessibilityNodeInfo) = Rect().also { n.getBoundsInScreen(it) }
+        val slider = sliders.firstOrNull { bounds != null && box(it) == bounds }
+            ?: sliders.firstOrNull { label.isNotBlank() && "${it.contentDescription} ${it.text}".contains(label, ignoreCase = true) }
+            ?: writings.firstNotNullOfOrNull { w -> sliders.filter { box(it).centerY() >= w.top }.minByOrNull { box(it).centerY() - w.top } }
+            ?: sliders.singleOrNull()
+            ?: return null
+        fun stands(): Float {
+            slider.refresh()
+            val r = slider.rangeInfo ?: return 0f
+            return if (r.max > r.min) (r.current - r.min) / (r.max - r.min) else 0f
+        }
+        val goal = fraction.coerceIn(0f, 1f)
+        val range = slider.rangeInfo ?: return null
+        slider.performAction(
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
+            Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, range.min + (range.max - range.min) * goal) }
+        )
+        for (i in 0 until 6) { delay(100); if (kotlin.math.abs(stands() - goal) < 0.08f) return stands() }
+        // Some sliders only believe a finger.
+        val b = box(slider)
+        fun x(part: Float) = (b.left + b.width() * part).coerceIn(b.left + 4f, b.right - 4f)
+        swipePx(x(stands()), b.exactCenterY(), x(goal), b.exactCenterY(), 450L)
+        delay(500)
+        return stands()
+    }
+
     private fun findSlider(names: List<String>): AccessibilityNodeInfo? {
         fun find(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
             if (depth > 40 || !node.isVisibleToUser) return null

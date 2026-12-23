@@ -52,6 +52,7 @@ import com.skypilot.agent.shizuku.ShizukuBridge
 import com.skypilot.agent.skills.Skill
 import com.skypilot.agent.skills.SkillStore
 import com.skypilot.agent.storage.MissionHistoryStore
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -108,6 +109,7 @@ class PhoneToolExecutor(
         skills = SkillStore(context, prefs).enabled()
         skillGiven.clear()
         sequencesDone.clear()
+        clocksSet.clear()
         loopDetector.reset()
         lastDeliveredSnap = null
     }
@@ -115,6 +117,7 @@ class PhoneToolExecutor(
     fun resetLoopGuard() {
         loopDetector.reset()
         sequencesDone.clear()
+        clocksSet.clear()
         replans = 0
     }
 
@@ -262,6 +265,7 @@ class PhoneToolExecutor(
                 "double_tap" -> handleDoubleTap(request)
                 "long_press" -> handleLongPress(request)
                 "swipe" -> handleSwipe(request)
+                "set_slider" -> handleSetSlider(request)
                 "scroll" -> handleScroll(request)
                 "type_text" -> handleTypeText(request)
                 "press_key" -> handlePressKey(request)
@@ -2587,15 +2591,46 @@ class PhoneToolExecutor(
                 verified = direct
             )
         )
+        if (!direct) unsentText = message // the report is not accepted while it still stands in the field
         val json = JSONObject().put("ok", true).put("verified", direct).put("sent_directly", direct).put("to", "$name ($number)")
-        if (!direct) json.put("user_action_required", true).put("note", "Opened the SMS app pre-filled. Nothing is sent until Send is pressed.")
+        if (!direct) json.put("user_action_required", true).put("note", "The message is only written, not sent. Look at the screen and tap the SMS app's send button once.")
         return okOutcome(req, json)
     }
+
+    private suspend fun handleSetSlider(req: ToolCallRequest): ToolCallOutcome {
+        val a11y = SkyPilotAccessibilityService.instance ?: return errorOutcome(req, "Accessibility service is not enabled.")
+        val percent = req.arguments.optInt("percent", -1).takeIf { it in 0..100 } ?: return errorOutcome(req, "percent has to be 0 to 100.")
+        val label = req.arguments.optString("label").trim()
+        val bounds = req.arguments.optInt("element_id", -1).takeIf { it > 0 }?.let { id -> lastDeliveredSnap?.elements?.firstOrNull { it.id == id }?.boundsPx }
+        val now = a11y.setSlider(label, bounds, percent / 100f)?.let { (it * 100).roundToInt() }
+            ?: return errorOutcome(req, "There is no slider ${if (label.isEmpty()) "with this id" else "called '$label'"} on the screen. Scroll to it first.")
+        settleAndShoot(a11y)
+        val after = a11y.extractSnapshot()
+        val jpeg = capturePostActionFrame(after)
+        val payload = screenPayload(after)
+        lastDeliveredSnap = after
+        val there = kotlin.math.abs(now - percent) <= 8
+        onStepRecorded(MissionStepSummary("set_slider", AppStrings.stepSummaryLabel("set_slider", "${label.take(30)} $percent%".trim(), prefs.uiLanguage), argsJson = req.arguments.toString(), verified = there))
+        return ToolCallOutcome(
+            callId = req.callId, name = req.name, isError = false, inlineJpegBytes = jpeg,
+            resultJson = JSONObject().put("ok", true).put("verified", there).put("slider_percent_now", now)
+                .apply { if (!there) put("note", "It stands on the nearest step it has.") }
+                .put("screenshot_attached", jpeg != null).put("screen_now", payload)
+        )
+    }
+
+    /** Alarms and timers this task has set: asking twice for the same one would ring twice. */
+    private val clocksSet = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    private fun alreadySet(req: ToolCallRequest, what: String) = okOutcome(
+        req, JSONObject().put("ok", true).put("verified", true).put("already_set", true).put("note", "$what was already set in this task. It works although this screen does not show it. Do not set it again.")
+    )
 
     private fun handleSetAlarm(req: ToolCallRequest): ToolCallOutcome {
         val hour = req.arguments.optInt("hour", 7).coerceIn(0, 23)
         val minute = req.arguments.optInt("minute", 0).coerceIn(0, 59)
         val label = req.arguments.optString("label", "SkyPilot")
+        if (!clocksSet.add("alarm $hour:$minute")) return alreadySet(req, "This alarm")
         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
             putExtra(AlarmClock.EXTRA_HOUR, hour)
             putExtra(AlarmClock.EXTRA_MINUTES, minute)
@@ -2617,6 +2652,7 @@ class PhoneToolExecutor(
     private fun handleSetTimer(req: ToolCallRequest): ToolCallOutcome {
         val seconds = req.arguments.optInt("seconds", 60).coerceAtLeast(1)
         val label = req.arguments.optString("label", "SkyPilot")
+        if (!clocksSet.add("timer $seconds")) return alreadySet(req, "This timer")
         val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
             putExtra(AlarmClock.EXTRA_LENGTH, seconds)
             putExtra(AlarmClock.EXTRA_MESSAGE, label)

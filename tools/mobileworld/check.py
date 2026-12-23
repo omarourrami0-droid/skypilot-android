@@ -1,5 +1,6 @@
 """Before a key is spent: is the phone what SkyPilot needs, and does the app come up on it?"""
 
+import subprocess
 import time
 
 from mobile_world.runtime.client import AndroidEnvClient
@@ -27,4 +28,6 @@ agent.sh(f"am broadcast -n {RECEIVER} --ez stop true")
 assert "FATAL EXCEPTION" not in log, "SkyPilot crashed"
 bad = [w for w in ("CertificateException", "CERTIFICATE", "UnknownHost", "Trust anchor") if w in log]
 assert not bad, f"no connection to Google: {bad}"
+agent.ensure_servers()
+print(subprocess.run(["docker", "exec", agent.box, "sh", "-c", "docker info 2>&1 | grep -E 'Server Version|Storage|Images|ERROR'; docker images | head; free -m | head -2; df -h / | tail -1"], capture_output=True, text=True).stdout)
 print("CHECK DONE")

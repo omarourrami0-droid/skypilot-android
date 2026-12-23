@@ -28,7 +28,9 @@ data class UiElement(
     val focused: Boolean,
     val isPassword: Boolean,
     /** The window it belongs to, to know what lies on top of it. */
-    val windowId: Int = -1
+    val windowId: Int = -1,
+    /** Where a slider stands, 0 to 100; null for everything that is no slider. */
+    val sliderPercent: Int? = null
 ) {
     /** The control itself, where a caller needs to ask it again. Not part of what makes two elements equal. */
     var node: AccessibilityNodeInfo? = null
@@ -70,6 +72,7 @@ data class UiElement(
         if (clickable) put("clickable", true)
         if (editable) put("editable", true)
         if (checked != null) put("checked", checked)
+        if (sliderPercent != null) put("slider_percent", sliderPercent)
         if (focused) put("focused", true)
     }
 
@@ -87,6 +90,7 @@ data class UiElement(
         if (editable) put("editable", true)
         if (scrollable) put("scrollable", true)
         if (checked != null) put("checked", checked)
+        if (sliderPercent != null) put("slider_percent", sliderPercent)
         if (focused) put("focused", true)
         if (isPassword) put("password", true)
     }
@@ -401,7 +405,8 @@ object UiTreeExtractor {
                             checked = if (node.isCheckable) node.isChecked else null,
                             focused = node.isFocused,
                             isPassword = isSensitiveField,
-                            windowId = node.windowId
+                            windowId = node.windowId,
+                        sliderPercent = sliderPercent(node)
                         )
                         el.node = node
                         scored.add((bestScore + areaBonus + interactBonus) to el)
@@ -423,6 +428,13 @@ object UiTreeExtractor {
                     .thenBy { it.second.boundsPx.width().toLong() * it.second.boundsPx.height().toLong() }
             )
             .mapIndexed { idx, (_, el) -> el.copy(id = idx + 1).also { it.node = el.node } }
+    }
+
+    private fun sliderPercent(node: AccessibilityNodeInfo): Int? {
+        val range = node.rangeInfo?.takeIf { it.max > it.min } ?: return null
+        // A progress bar has a range as well, but it cannot be moved.
+        if (node.actionList.none { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id }) return null
+        return ((range.current - range.min) / (range.max - range.min) * 100).toInt().coerceIn(0, 100)
     }
 
     private fun collectVisibleRoots(
@@ -737,7 +749,8 @@ object UiTreeExtractor {
                         checked = if (node.isCheckable) node.isChecked else null,
                         focused = node.isFocused,
                         isPassword = isSensitiveField,
-                        windowId = node.windowId
+                        windowId = node.windowId,
+                        sliderPercent = sliderPercent(node)
                     )
                 )
             }

@@ -32,6 +32,7 @@ jobs:
             tasks: AdjustBrightnessMaximumTask,CheckConferenceDurationTask,SetAlarmTask
           - model: GEMINI_4_LIVE
             secret: GEMINI_API_KEY
+            thinking: low
     steps:
       - uses: actions/checkout@v7
 
@@ -78,6 +79,7 @@ jobs:
           OPENAI_TIER: ${{ matrix.tier }}
           OPENAI_EFFORT: ${{ matrix.effort }}
           BUDGET_USD: ${{ matrix.budget }}
+          THINKING: ${{ matrix.thinking }}
           SKYPILOT_STOPPED: /home/runner/mw/stopped.txt
         run: |
           if [ -z "$GEMINI_API_KEY$OPENAI_API_KEY" ]; then echo "::warning::There is no ${{ matrix.secret }} secret yet, so no task was run."; exit 0; fi

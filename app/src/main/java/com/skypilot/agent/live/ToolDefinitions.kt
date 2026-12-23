@@ -157,6 +157,15 @@ object ToolDefinitions {
             )
         ),
         ToolSpec(
+            name = "set_slider",
+            description = "Move a slider to a value: font size, display size, volume, a filter. Use it for every control that has slider_percent instead of tapping or swiping on it, and read the answer: it says where the slider stands now.",
+            params = listOf(
+                ToolParam("percent", "integer", "0 is the left end or minimum, 100 the right end or maximum.", required = true),
+                ToolParam("label", "string", "The slider's name or the writing above it, for example 'Font size'."),
+                ToolParam("element_id", "integer", "The slider's id in the latest elements, instead of the label.")
+            )
+        ),
+        ToolSpec(
             name = "scroll",
             description = "Scroll the current screen or list smoothly in a direction.",
             params = listOf(
@@ -613,7 +622,9 @@ Your selected UI default language is $uiLanguageLabel (use it for `update_plan` 
             """.trimIndent()
         }
 
-        val guardText = when (trustLevel) {
+        // A model believes its own calendar otherwise, and writes last year's or next year's date.
+        val today = java.text.SimpleDateFormat("EEEE, d MMMM yyyy, HH:mm", java.util.Locale.US).format(java.util.Date())
+        val guardText = "The phone's clock says it is $today. Use this date and this year.\n" + when (trustLevel) {
             TrustLevel.READ_ONLY -> "Trust Dial is READ_ONLY: you may inspect screens, read notifications, and answer questions, but all taps/messages/calls are blocked."
             TrustLevel.INTERACTIVE -> "Trust Dial is INTERACTIVE: execute normal navigation directly; outbound messages, calls, and system write commands automatically show a confirmation card to the owner."
             TrustLevel.AUTONOMOUS -> "Trust Dial is AUTONOMOUS: execute multi-step workflows swiftly; sensitive outbound actions and banking apps still require owner confirmation."
