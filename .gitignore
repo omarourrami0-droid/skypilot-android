@@ -31,3 +31,10 @@ Thumbs.db
 
 .kotlin/
 __pycache__/
+
+# Local notes for coding tools
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+.claude/
+.cursor/
