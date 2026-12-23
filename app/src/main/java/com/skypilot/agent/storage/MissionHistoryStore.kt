@@ -122,7 +122,10 @@ class MissionHistoryStore(
                         success = o.optBoolean("ok", true),
                         steps = parseSteps(o.optJSONArray("steps")),
                         // Absent on pre-Flight-Deck records; display code derives it from the label.
-                        outcomeKey = o.optString("outcomeKey")
+                        outcomeKey = o.optString("outcomeKey"),
+                        result = o.optString("result"),
+                        filmId = o.optString("film"),
+                        filmAtMs = o.optInt("filmAt")
                     )
                 )
             }
@@ -142,6 +145,9 @@ class MissionHistoryStore(
                     .put("prompt", m.prompt)
                     .put("outcome", m.outcomeLabel)
                     .put("outcomeKey", m.outcomeKey)
+                    .put("result", m.result)
+                    .put("film", m.filmId)
+                    .put("filmAt", m.filmAtMs)
                     .put("ok", m.success)
                     .put("steps", serializeSteps(m.steps))
             )
@@ -163,7 +169,7 @@ class MissionHistoryStore(
         return buildString {
             when (eff) {
                 "ar" -> {
-                    appendLine("SkyPilot 3.0 — تقرير المهمة")
+                    appendLine("SkyPilot — تقرير المهمة")
                     appendLine("التاريخ: $dateStr")
                     appendLine("الأمر: $prompt")
                     appendLine("النتيجة: $outcome (${if (mission.success) "ناجحة" else "متوقفة"})")
@@ -176,7 +182,7 @@ class MissionHistoryStore(
                     }
                 }
                 "fr" -> {
-                    appendLine("SkyPilot 3.0 — Rapport de mission")
+                    appendLine("SkyPilot — Rapport de mission")
                     appendLine("Date : $dateStr")
                     appendLine("Commande : $prompt")
                     appendLine("Résultat : $outcome (${if (mission.success) "Réussie" else "Interrompue"})")
@@ -189,7 +195,7 @@ class MissionHistoryStore(
                     }
                 }
                 else -> {
-                    appendLine("SkyPilot 3.0 — Mission Report")
+                    appendLine("SkyPilot — Mission Report")
                     appendLine("Date: $dateStr")
                     appendLine("Prompt: $prompt")
                     appendLine("Outcome: $outcome (${if (mission.success) "Success" else "Stopped"})")

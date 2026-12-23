@@ -1,185 +1,177 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/skypilot-banner-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/skypilot-banner-light.svg" />
-    <img alt="SkyPilot — Open-Source Android AI Phone Pilot" src="assets/skypilot-banner-dark.svg" width="100%" />
-  </picture>
+  <img src="assets/banner.png" alt="SkyPilot: you talk, it does the tapping" width="100%" />
 </p>
 
 <p align="center">
-  <b>English</b> &nbsp;·&nbsp;
-  <a href="docs/i18n/README.zh-CN.md">简体中文</a> &nbsp;·&nbsp;
-  <a href="docs/i18n/README.es.md">Español</a> &nbsp;·&nbsp;
-  <a href="docs/i18n/README.fr.md">Français</a> &nbsp;·&nbsp;
-  <a href="docs/i18n/README.ar.md">العربية</a>
+  <b>English</b> · <a href="docs/i18n/README.zh-CN.md">简体中文</a> · <a href="docs/i18n/README.es.md">Español</a> · <a href="docs/i18n/README.fr.md">Français</a> · <a href="docs/i18n/README.ar.md">العربية</a>
 </p>
 
 <p align="center">
-  <a href="https://omarourrami0-droid.github.io/skypilot-android/"><img src="https://img.shields.io/badge/Website-Live%20Landing%20Page-10B981?style=flat-square&logo=githubpages&logoColor=white" alt="Website"/></a>
-  <a href="https://github.com/omarourrami0-droid/skypilot-android/releases/latest"><img src="https://img.shields.io/github/v/release/omarourrami0-droid/skypilot-android?style=flat-square&color=38BDF8" alt="Latest Release"/></a>
-  <a href="https://github.com/omarourrami0-droid/skypilot-android/releases"><img src="https://img.shields.io/github/downloads/omarourrami0-droid/skypilot-android/total?style=flat-square&color=7F52FF" alt="Downloads"/></a>
-  <a href="https://github.com/omarourrami0-droid/skypilot-android/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/omarourrami0-droid/skypilot-android/ci.yml?label=CI%20%26%20Tests&style=flat-square" alt="CI Status"/></a>
-  <a href="https://github.com/omarourrami0-droid/skypilot-android/actions/workflows/codeql.yml"><img src="https://img.shields.io/github/actions/workflow/status/omarourrami0-droid/skypilot-android/codeql.yml?label=CodeQL%20Security&style=flat-square" alt="CodeQL"/></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square" alt="MIT License"/></a>
-  <img src="https://img.shields.io/badge/Android-11%E2%80%9315%2B-38BDF8?style=flat-square" alt="Android 11-15+"/>
-  <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square" alt="Kotlin & Jetpack Compose"/>
-  <img src="https://img.shields.io/badge/Zero%20Backend-BYOK%20%2B%20Local%20Ollama-F59E0B?style=flat-square" alt="BYOK + Local"/>
+  <a href="https://github.com/omarourrami0-droid/skypilot-android/releases/latest"><img src="https://img.shields.io/github/v/release/omarourrami0-droid/skypilot-android?style=flat-square&color=D9F63F&labelColor=14181A" alt="Latest release"/></a>
+  <a href="https://github.com/omarourrami0-droid/skypilot-android/releases"><img src="https://img.shields.io/github/downloads/omarourrami0-droid/skypilot-android/total?style=flat-square&color=D9F63F&labelColor=14181A" alt="Downloads"/></a>
+  <a href="https://github.com/omarourrami0-droid/skypilot-android/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/omarourrami0-droid/skypilot-android/ci.yml?label=tests&style=flat-square&labelColor=14181A" alt="Tests"/></a>
+  <img src="https://img.shields.io/badge/Android-11%2B-FF6A1A?style=flat-square&labelColor=14181A" alt="Android 11 or newer"/>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-FF6A1A?style=flat-square&labelColor=14181A" alt="MIT license"/></a>
 </p>
 
+**Talk to your Android phone and it does the tapping.** SkyPilot hears you, looks at your screen, and works inside the apps you already have. It is free and open source. You need no PC, no root, no account and no ChatGPT Pro plan: a free Gemini API key is enough to start.
+
+> *"Tell Mina I'm ten minutes late."*
+> *"Every weekday at eight, read me my notifications."*
+> *"Find that song on YouTube and play it."*
+
+<table align="center"><tr>
+<td width="74%" align="center"><a href="https://github.com/omarourrami0-droid/skypilot-android/releases/latest/download/SkyPilot-film.mp4"><img src="assets/film.gif" alt="A short preview of the SkyPilot film" width="100%" /></a><br /><sub><a href="https://github.com/omarourrami0-droid/skypilot-android/releases/latest/download/SkyPilot-film.mp4">Watch the whole film with sound (84 seconds)</a></sub></td>
+<td width="26%" align="center"><img src="assets/phone.gif" alt="A real task on a real phone: SkyPilot starts the stopwatch, stops it after three seconds and resets it" width="100%" /><br /><sub>A real phone, filmed by the app itself</sub></td>
+</tr></table>
+
+<p align="center"><a href="https://github.com/omarourrami0-droid/skypilot-android/releases/latest"><b>Download the APK</b></a> · <a href="#install">Install</a> · <a href="#use-your-phone-from-claude-code-or-cursor">Use it from Claude Code</a> · <a href="#skills">Write a skill</a></p>
+
+## Know this first
+
+- **It uses Android's Accessibility permission.** That is strong access: it can read the screen and press buttons. The code is here for you to check.
+- **Your screen and voice go to the AI provider you choose** while a session is running, and nowhere else. There is no SkyPilot server. With Ollama, LM Studio or vLLM on your own computer, they stay in your network.
+- **Free keys have limits.** Google allows about 20 requests a day for Gemini Live 1 on its free tier. When they are used up, SkyPilot continues with Gemini 4 Live by itself.
+- **Play Protect blocks apps like this one** when they are installed from a browser. [How to install it anyway](#install).
+
+## What it does
+
+| | |
+|---|---|
+| **Works in real apps** | It taps, types, scrolls and searches in the apps on your phone, and it sees the same screen as you, keyboard included. |
+| **Finishes, then stops** | A task ends only when the result is on the screen. With a Gemini model, a second model that did not do the work checks the final picture. After that, SkyPilot may only look at your phone until you ask for something new. |
+| **Asks before it sends** | It shows the real name and number, and waits. "Don't send it" is never taken for a yes. You choose how often it asks. |
+| **Films every task** | You can watch what it did, from your first word to the result. The film stays on your phone, and banking and password apps are never filmed. |
+| **Repeats** | "Every day at 7:30…" or "when a message contains 'urgent'…". You approve each automation once and can pause it. |
+| **Gives the phone back** | Say "stop", press the round button, or take over, do a step yourself, and let it carry on. |
+| **Stays out of the way** | A small round button instead of a bar. It lets SkyPilot's own touches pass through, and you can hide it completely. |
+| **Shows you how** | Ask "where do I change this?" and the pointer shows you the place instead of pressing it. |
+| **Learns your apps** | [Skills](#skills) are short text files that explain an app. Six come with it, and you can write your own. |
+| **Works for your computer too** | Claude Code, Cursor and other AI programs can [use your phone](#use-your-phone-from-claude-code-or-cursor) through SkyPilot. |
+| **Speaks your language** | Talk in the language you like. The app itself is in English, Arabic and French. |
+
+## Install
+
+1. Download the APK from [the latest release](https://github.com/omarourrami0-droid/skypilot-android/releases/latest), or add this repository to [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/omarourrami0-droid/skypilot-android) to get updates.
+2. Get a free key in [Google AI Studio](https://aistudio.google.com/apikey).
+3. Open SkyPilot. It guides you through the key, the permissions and a first task.
+
+<details>
+<summary><b>"App blocked to protect your device"</b></summary>
+
+Play Protect blocks apps that use Accessibility when they come from a browser. First check the file against `SHA256SUMS.txt` in the release. Then either install it from a computer with `adb install`, or open **Play Store → your picture → Play Protect → ⚙**, turn **Scan apps** off, install, and **turn it back on right away**.
+</details>
+
+<details>
+<summary><b>The Accessibility switch is grey (Android 13 and newer)</b></summary>
+
+Open **Settings → Apps → SkyPilot → ⋮ → Allow restricted settings**, then try again.
+</details>
+
+<details>
+<summary><b>It stops when the screen is off, on Xiaomi, OPPO, Vivo, Huawei or Samsung</b></summary>
+
+These phones close background apps. **SkyPilot → Settings → Phone access** opens the right page for your phone.
+</details>
+
+## Choose a model
+
+| Provider | Voice | You need |
+|---|---|---|
+| **Gemini Live 1**, Gemini 4 Live | live, both ways | a free or paid key |
+| **OpenAI Realtime** | live, both ways | a paid key |
+| **Claude**, **OpenRouter** | your phone's own speech | a paid key |
+| **Ollama, LM Studio, vLLM** | your phone's own speech | a computer in your network and a model that can see pictures |
+
+I test with Gemini on a Galaxy A25. Reports about other phones and providers are very welcome.
+
+## Use your phone from Claude Code or Cursor
+
+SkyPilot has an MCP server on the phone. It is off until you switch it on under **Settings → Use from a computer**. The page shows the two commands with your own token:
+
+```bash
+adb forward tcp:8765 tcp:8765
+claude mcp add --transport http phone http://127.0.0.1:8765/mcp --header "Authorization: Bearer YOUR_TOKEN"
+```
+
+Then ask, for example: *"Open my app on the phone, go through the sign-up, and tell me where the layout breaks."*
+
+It has 19 tools for looking and touching. It has none for notifications, contacts, the clipboard, messages, calls, shell or unlocking. Sending and calling wait for your yes on the phone, and banking and password apps stay hidden. Details: [docs/MCP.md](docs/MCP.md).
+
+## Skills
+
+A skill is a Markdown file that tells SkyPilot how an app works:
+
+```markdown
 ---
-
-**SkyPilot** is an open-source, privacy-hardened, **Skydive-class AI pilot that runs 100% natively on your Android phone** — no tethered PC, no cloud relay servers, no vendor lock-in. Speak naturally in **any language** (English, Spanish, French, Chinese, Arabic, and 70+ languages), stream your live redacted screen, and let SkyPilot execute verified multi-step workflows across any app with **code-enforced security**.
-
-<p align="center">
-  <a href="https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SkyPilot-v3.5-Launch-Film.mp4">
-    <img src="assets/skypilot-demo.gif" alt="SkyPilot v3.5 Launch Film Preview" width="88%" />
-  </a>
-  <br />
-  <sub>
-    <a href="https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SkyPilot-v3.5-Launch-Film.mp4"><b>Watch the 26s HD Launch Film (MP4)</b></a>
-    &nbsp;·&nbsp;
-    <a href="https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SkyPilot-v3.5-Explainer-Full.mp4"><b>Watch the Full 1m51s Narrated Walkthrough Explainer (MP4)</b></a>
-  </sub>
-</p>
-
+name: my-podcasts
+description: Find an episode and play it
+app: com.example.podcasts
 ---
+- New episodes are under "Inbox", not on the home page.
+- Tap the round arrow to play. The three dots only open the menu.
+```
 
-## Why SkyPilot Beats Closed & PC-Tethered Agents
+Add it under **Settings → Skills**. To share it with everybody, put it into [`app/src/main/assets/skills`](app/src/main/assets/skills) and open a pull request. You need no Kotlin for that. A skill is only advice: it cannot add tools or skip a question.
 
-| Capability | **SkyPilot (This Repo)** | ChatGPT Skydive | Freefall | DroidRun / Open-AutoGLM |
-|---|:---:|:---:|:---:|:---:|
-| **Runs 100% On-Device (No PC Required)** | **Yes (Native Android APK)** | Closed / Waitlist | No (macOS/PC) | PC ADB Required |
-| **Multi-Provider AI Support** | **Gemini Live · OpenAI Realtime · Claude · OpenRouter · Local Ollama/vLLM** | OpenAI only | OpenAI / Claude / Local | Limited REST |
-| **Real-Time Bidirectional Voice + Vision** | **Yes (Gemini Live + OpenAI Realtime WebSocket)** | Yes | Desktop only | Text / Turn-based |
-| **Code-Enforced Security Fortress** | **Taint Tracking + Homoglyph Floor + Split-Screen Privacy Shield + StrongBox Keystore** | Closed | Desktop Gate | Basic |
-| **0ms Local Instant Commands + Spoken Stop-Word** | **Yes (Multilingual: EN / ES / FR / AR)** | No | Desktop EN | No |
-| **Universal Lock Screen (Swipe · PIN · Password · 3×3 Pattern)** | **Yes (Hardware Keystore + 2-Fail Fuse)** | No | No | No |
-| **Fast Input Mode (Shizuku Optional)** | **Sub-25ms `InputManagerGlobal` (works without Shizuku too)** | N/A | N/A | ADB Shell |
-| **Open-Source License** | **MIT (Zero Telemetry)** | Proprietary | MIT | Apache/MIT |
-
----
-
-## Architecture
+## How a task runs
 
 ```mermaid
 flowchart LR
-    U["Voice + Redacted Screen\n(16kHz PCM + Set-of-Marks JPEG)"] --> IR{"0ms Local Instant Router\n& Spoken Stop-Word"}
-    IR -- "Simple local cmd" --> SG
-    IR -- "Complex task" --> MP["Multi-Provider Engine\nGemini Live · OpenAI Realtime\nClaude · OpenRouter · Ollama"]
-    MP --> SG["Code-Enforced SafetyGuard\n• 4-Tier Trust Dial\n• Prompt-Injection Taint\n• Homoglyph Button Floor\n• Split-Screen Privacy Shield"]
-    SG -- "Sensitive / Tainted" --> HUD["Anti-Tapjacking HUD Card\n(FLAG_SECURE + 1.0s Physical Hold)"]
-    SG -- "Approved" --> EX["39-Tool Executor\n(Accessibility + Optional Shizuku)"]
-    HUD -- "Owner Hold" --> EX
-    EX --> V["Fresh Annotated Screenshot\n+ Diff Payload Verification"]
-    V --> MP
+    U["You ask"] --> L["Look: screen text + picture,<br/>every control numbered"]
+    L --> G{"Guard<br/>(in code, not in the prompt)"}
+    G -- "sends, calls, deletes" --> Y["You say yes or no"]
+    Y --> D
+    G -- "harmless" --> D["Do one step"]
+    D --> W["Wait until the screen is still,<br/>then look again"]
+    W -- "not finished" --> L
+    W -- "reported as finished" --> J{"Second check of<br/>the final screen"}
+    J -- "something is missing" --> L
+    J -- "done" --> S["Stop. Hands off<br/>until you ask again"]
 ```
 
----
+- **It does not stop halfway.** If the model ends its turn early, the task goes back to it with a fresh picture. If one route fails, it has to take another.
+- **It does not run forever.** Each task has a limit of 60 steps and 12 minutes, and repeated or circling actions are stopped earlier.
+- **It types exactly your words.** After typing, the field is read again and has to match.
 
-## Key Features
+## Safety
 
-### 1. Any AI Provider — Real-Time Cloud or 100% Local
-Switch providers seamlessly from the **Model Picker**:
-- **Google Gemini Live:** `gemini-live-1`, `gemini-live-duplex-1`, and `gemini-4-live` (header-only auth, `BidiGenerateContent` & Live Interactions, session resumption).
-- **OpenAI Realtime WebSocket:** `gpt-realtime` & `gpt-realtime-mini` with built-in 16→24 kHz PCM resampler and rolling 2-frame `input_image` context pruning.
-- **Anthropic Claude Vision:** `claude-sonnet-4-6` & `claude-haiku-4-5` via native Messages API + managed on-device STT/TTS voice loop.
-- **OpenRouter:** Any vision model (`anthropic/claude-sonnet-4.6`, `openai/gpt-4o`, `qwen/qwen2.5-vl-72b-instruct`, etc.) with one key.
-- **Local / Custom Server (100% Offline Privacy):** Point to **Ollama**, **LM Studio**, **vLLM**, **Groq**, or **DeepSeek** — cleartext HTTP is allowed strictly for loopback & private LAN hosts.
+- After it has read a web page, a notification or a document, nothing is sent and nobody is called without your yes, whatever that text says and however much you trust it.
+- Banking, crypto, authenticator and password apps are hidden from the model and from the films. You can add other apps.
+- Keys are encrypted with the Android Keystore. There are no ads, no analytics and no account.
+- Deleting, paying and shell commands need a finger on the screen. Voice is not enough.
 
-### 2. Dynamic Language Sync (Settings + Live Speech)
-- Changing the interface language (**English**, **Arabic RTL**, **French**, or **System**) dynamically updates the AI system prompt and plan labels.
-- Simultaneously listens across **any language or dialect** (English, Spanish, French, Chinese, Arabic, German, and 70+ more) and responds immediately in the exact language you speak — even switching mid-conversation.
+The full threat model is in [SECURITY.md](SECURITY.md), and everything that leaves the phone is in [PRIVACY.md](PRIVACY.md).
 
-### 3. Security Fortress (Code-Enforced, Red-Teamed)
-Read the full threat model in [SECURITY.md](SECURITY.md) and egress disclosure in [PRIVACY.md](PRIVACY.md):
-- **4-Tier Biometric Trust Dial:** `Read-Only` · `Interactive` · `Autonomous` · `Full Authority` (fails closed on biometric errors).
-- **Indirect Prompt-Injection Taint Tracking:** Reading notifications, browsers, clipboard, shared PDFs, or `open_url` taints the session so outbound actions (`whatsapp_send`, `send_sms`, `make_call`, `reply_notification`, `share_screenshot`) always demand human confirmation.
-- **Homoglyph-Hardened Risky-Button Floor:** Unicode NFKC + invisible-character stripping + Cyrillic/Greek confusable folding defeats `"Ѕеnd"` / `"Рау"` spoofed buttons across EN/AR/FR/ES/DE.
-- **Multi-Window Privacy Shield:** Automatically suppresses screenshots, accessibility text, and notifications whenever banking, crypto, 2FA authenticators, password managers, SkyPilot itself, or custom-excluded apps appear in **any** visible window (including split-screen & PiP).
-- **Hardware Keystore Isolation:** AES-256-GCM encryption via StrongBox (with TEE fallback), isolated aliases for API keys vs. unlock credentials, `allowBackup="false"`, `FLAG_SECURE`, anti-tapjacking touch filtering, and `SecretRedactor` scrubbing across all logs and errors.
-- **Idempotent Tool Execution:** Bounded `call_id` deduplication prevents duplicate actions across WebSocket reconnects.
+## Compared with others
 
-### 4. Universal Lock Screen Support
-Optional owner-configured local unlock supporting **Swipe**, **PIN (4–16 digits)**, **Alphanumeric Password**, and **3×3 Pattern Lock** (interactive Pattern Pad UI):
-- Biometric-gated setup & testing; strictly verifies `com.android.systemui` before inputting.
-- Hardware `KeyEvent` injection (never shell `input text`), `CharArray` memory zeroization, and a **hard 2-failure auto-lockout fuse**.
+Checked in December 2026. Please open an issue if something has changed.
 
-### 5. Broad Cross-OEM Android Compatibility (Android 11–15+)
-Works **out of the box with AccessibilityService alone** on any Android 11+ device, with **optional Shizuku** for sub-25ms `InputManagerGlobal` injection and direct radio toggles. Includes a built-in **OEM Compatibility Doctor** for:
+| | SkyPilot | Skydive | Joyride | Pinky |
+|---|---|---|---|---|
+| Runs on | Android phone | Mac | Android phone | computer that controls a phone |
+| You need | any supported key, free Gemini included | a higher ChatGPT plan | ChatGPT Pro | your own agent |
+| Live voice | yes | yes | yes | no |
+| Automations | time and notification | not checked | not checked | yes |
+| Films each task | yes | not checked | not checked | yes |
 
-| OEM / ROM | Built-In Compatibility Guidance & 1-Tap Deep Link |
-|---|---|
-| **Samsung OneUI** | Unrestricted Battery + Sleeping Apps exclusion + Android 13+ Restricted Settings |
-| **Xiaomi HyperOS / MIUI** | Autostart + Background Pop-up Windows + USB Debugging (Security Settings) |
-| **OPPO / Realme / OnePlus** | Auto-Launch + Disable Permission Monitoring |
-| **Vivo / iQOO** | High Background Power + iManager Whitelist |
-| **Huawei / Honor** | Manual App Launch (Auto-launch + Run in background) |
-| **Google Pixel / AOSP** | Standard Accessibility + Android 13+ Restricted Settings |
+**What others do better today:** Pinky, [Mika](https://github.com/wangzan101/Mika) and ClosePaw can work on a hidden second screen while you use your phone. OpenDroid has a wake word and a model that runs on the phone. [OpenPhoneUse](https://github.com/joungminsung/OpenPhoneUse) can start a task at a place and has published a larger benchmark.
 
-### 6. 39 Precision Phone Tools & 0ms Instant Commands
-- **Precision Vision:** `see_screen`, `read_screen_text`, `tap_text` (zero ID-drift bilingual search), `tap_element` (epoch + `expected_label` self-healing), `tap`, `double_tap`, `long_press`, `swipe`, `scroll`, `type_text` (4-level Arabic/Unicode ladder), `press_key`.
-- **Direct Fast-Paths:** `whatsapp_send`, `resolve_contact`, `toggle_setting`, `navigate_to`, `play_media`, `calendar_add`, `share_screenshot`, `read_document`, `open_settings_page`, `open_app`, `list_apps`, `open_url`, `wake_and_unlock`, `device_status`, `device_control`, `make_call`, `send_sms`, `set_alarm`, `set_timer`, `read_notifications`, `reply_notification`, `run_shell`, `force_stop_app`, `wait_seconds`, `remember_note`, `recall_notes`, `update_plan`.
-- **0ms Local Instant Commands:** Simple commands (`back`, `home`, `turn off wifi`, `flashlight on`, `battery`, `volume up`) execute instantaneously on-device without waiting for cloud round-trips.
-
----
-
-## Quick Start
-
-### Download Prebuilt APK (Verified)
-Grab the latest release binary directly from [GitHub Releases](https://github.com/omarourrami0-droid/skypilot-android/releases/latest) (see [CHANGELOG.md](CHANGELOG.md) for release notes) or track automatic updates with **Obtainium**:
-
-<p align="left">
-  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/omarourrami0-droid/skypilot-android">
-    <img src="https://img.shields.io/badge/Get%20it%20on-Obtainium-7C3AED?style=for-the-badge&logo=android&logoColor=white" alt="Get it on Obtainium" height="36" />
-  </a>
-</p>
-
-Verify cryptographic integrity against `SHA256SUMS.txt`:
-
-```bash
-curl -LO https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SkyPilot-v3.5.0-android.apk
-curl -LO https://github.com/omarourrami0-droid/skypilot-android/releases/download/v3.5.0/SHA256SUMS.txt
-sha256sum --ignore-missing -c SHA256SUMS.txt
-```
-
-### Build & Run from Source
+## Build it
 
 ```bash
 git clone https://github.com/omarourrami0-droid/skypilot-android.git
 cd skypilot-android
-
-# Run the full unit & security test suite
-./gradlew testDebugUnitTest
-
-# Build Debug APK (or assembleRelease for R8-minified build)
-./gradlew assembleDebug
+./gradlew testDebugUnitTest assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### In-App Setup (60 Seconds)
-1. Open **SkyPilot → Settings (Authority tab)**.
-2. Choose your AI provider (**Gemini**, **OpenAI**, **Claude**, **OpenRouter**, or **Local Ollama**) and save your key in the Hardware Keystore vault.
-3. Enable **Accessibility Service** and **Microphone** (plus optional **Shizuku** for turbo input).
-4. Tap the **Flight Deck Orb** and speak naturally!
+[`tools/phone-test`](tools/phone-test) runs a task on a real phone and records the screen, what the model saw, what was said and every step, side by side. If you report a bug, that report helps most. `bench.py` runs a fixed list of tasks and lets the phone's own settings decide whether each one worked.
 
----
+## Help
 
-## Contributing & Security
-- Found a bug or OEM quirk? Open an issue via our [templates](.github/ISSUE_TEMPLATE).
-- Want to contribute? See [CONTRIBUTING.md](CONTRIBUTING.md).
-- Found a security vulnerability? Please report privately per [SECURITY.md](SECURITY.md).
+Bugs, odd phones and ideas: [open an issue](https://github.com/omarourrami0-droid/skypilot-android/issues). Code: [CONTRIBUTING.md](CONTRIBUTING.md). Security problems: please report them privately, as described in [SECURITY.md](SECURITY.md).
 
-## Star History
+If SkyPilot saved you some tapping, a star helps other people find it.
 
-<p align="center">
-  <a href="https://star-history.com/#omarourrami0-droid/skypilot-android&Date">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=omarourrami0-droid/skypilot-android&type=Date&theme=dark" />
-      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=omarourrami0-droid/skypilot-android&type=Date" />
-      <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=omarourrami0-droid/skypilot-android&type=Date" width="82%" />
-    </picture>
-  </a>
-</p>
-
-## License
-Released under the [MIT License](LICENSE). Built by [Omar Ourrami](https://github.com/omarourrami0-droid).
+[MIT](LICENSE) · The font is [Readex Pro](licenses/ReadexPro-OFL.txt) (OFL).

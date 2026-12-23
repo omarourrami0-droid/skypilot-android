@@ -77,4 +77,15 @@ class PaletteContrastTest {
         assertAA("light onAntiCollision on antiCollision", l.onAntiCollision, l.antiCollision)
         assertAA("light onAntiCollisionContainer on antiCollisionContainer", l.onAntiCollisionContainer, l.antiCollisionContainer)
     }
+
+    @Test
+    fun workingAndWaitingFieldsMeetWcagAA() {
+        for ((name, p) in listOf("dark" to SkyPilotPalette.Dark, "light" to SkyPilotPalette.Light)) {
+            assertAA("$name onGo on go", p.onGo, p.go)
+            assertAA("$name onGoMuted on go", p.onGoMuted, p.go)
+            assertAA("$name onHold on hold", p.onHold, p.hold)
+            assertAA("$name beacon on beaconContainer", p.beacon, p.beaconContainer)
+            assertAA("$name runway on runwayContainer", p.runway, p.runwayContainer)
+        }
+    }
 }

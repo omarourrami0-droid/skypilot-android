@@ -3,14 +3,21 @@ package com.skypilot.agent.notifications
 import android.app.Notification
 import android.app.RemoteInput
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import com.skypilot.agent.automation.AutomationRules
+import com.skypilot.agent.automation.AutomationRunner
+import com.skypilot.agent.automation.AutomationStore
+import com.skypilot.agent.automation.AutomationTrigger
 import com.skypilot.agent.config.SecurePrefs
 import com.skypilot.agent.control.SafetyGuard
+import com.skypilot.agent.live.AgentStateStore
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.concurrent.thread
 
 class SkyPilotNotificationService : NotificationListenerService() {
 
@@ -18,6 +25,41 @@ class SkyPilotNotificationService : NotificationListenerService() {
         super.onListenerConnected()
         instance = this
         Log.i(TAG, "SkyPilotNotificationService connected")
+        thread(name = "automation-load") {
+            val automations = AutomationStore(SecurePrefs(this)).load()
+            AgentStateStore.update { it.copy(automations = automations) }
+        }
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
+        val n = sbn.notification
+        val silentKind = n.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_GROUP_SUMMARY) != 0
+        if (silentKind || sbn.packageName == packageName) return
+        val automations = AgentStateStore.state.value.automations
+        if (automations.none { it.enabled && it.trigger is AutomationTrigger.OnNotification }) return
+        val prefs = SecurePrefs(this)
+        if (SafetyGuard.isPrivacyShieldedPackage(sbn.packageName, prefs.customProtectedPackages)) return
+
+        val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val body = (n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: n.extras.getCharSequence(Notification.EXTRA_TEXT))
+            ?.toString().orEmpty()
+        val label = try {
+            packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString()
+        } catch (_: PackageManager.NameNotFoundException) {
+            ""
+        }
+        val now = System.currentTimeMillis()
+        val due = automations.firstOrNull {
+            AutomationRules.matchesNotification(it, sbn.packageName, label, title, body, now)
+        } ?: return
+        AutomationStore(prefs).update(due.id) { it.copy(lastRunAtMs = now) }
+        AutomationRunner.run(applicationContext, due)
+    }
+
+    /** "App: title" of an active notification, so the owner can see who a reply goes to. */
+    fun describe(key: String): String? {
+        val sbn = try { activeNotifications } catch (_: SecurityException) { null }?.firstOrNull { it.key == key } ?: return null
+        return sbn.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.take(80)
     }
 
     override fun onListenerDisconnected() {

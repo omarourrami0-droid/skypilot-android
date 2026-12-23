@@ -83,7 +83,12 @@ class LiveAudioEngine(
 
     private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS,
+            // Permanent loss means media started playing, often because the user asked us to. It is never followed by a
+            // GAIN, so pausing here would leave the microphone deaf. Phone calls are detected through the audio mode.
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                focusPaused = false
+                evaluateCallPause()
+            }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 focusPaused = true
                 evaluateCallPause()
@@ -213,7 +218,7 @@ class LiveAudioEngine(
                 .setWillPauseWhenDucked(false)
                 .setOnAudioFocusChangeListener(focusChangeListener, Handler(Looper.getMainLooper()))
                 .build()
-            val focusRes = am.requestAudioFocus(req)
+            am.requestAudioFocus(req)
             audioManager = am
             focusRequest = req
 
@@ -238,9 +243,6 @@ class LiveAudioEngine(
                 modeChangedListener = modeCb
             }
 
-            if (focusRes == AudioManager.AUDIOFOCUS_REQUEST_FAILED) {
-                focusPaused = true
-            }
             evaluateCallPause()
         } catch (t: Throwable) {
             Log.w(TAG, "AudioManager setup skipped: ${t.message}")

@@ -38,11 +38,17 @@ class SkyPilotApp : Application() {
                 setShowBadge(false)
             }
             nm.createNotificationChannel(sessionChannel)
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_AUTOMATION, "SkyPilot Automations", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    description = "Results of scheduled and notification-triggered tasks"
+                }
+            )
         }
     }
 
     companion object {
         const val CHANNEL_SESSION = "skypilot_live_session"
+        const val CHANNEL_AUTOMATION = "skypilot_automations"
         lateinit var instance: SkyPilotApp
             private set
     }
