@@ -42,7 +42,7 @@ class ComputerAndSkillsTest {
     fun `an unknown or left out tool never reaches the phone`() {
         assertTrue(ask("tools/call", """{"name":"run_shell"}""").has("error"))
         assertTrue(called.isEmpty())
-        for (tool in listOf("run_shell", "wake_and_unlock", "send_sms", "make_call", "whatsapp_send", "read_notifications", "device_control", "recall_notes", "create_automation", "read_document")) {
+        for (tool in listOf("run_shell", "wake_and_unlock", "send_sms", "make_call", "whatsapp_send", "read_notifications", "device_control", "recall_notes", "create_automation", "read_document", "read_file")) {
             assertFalse(tool, tool in ComputerAccessService.ALLOWED)
         }
         val names = ComputerAccessService.tools().let { a -> (0 until a.length()).map { a.getJSONObject(it).getString("name") } }

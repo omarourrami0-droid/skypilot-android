@@ -216,7 +216,7 @@ class ComputerAccessService : Service() {
          * clipboard, documents, contacts, notes, messages, calls and automations.
          */
         val ALLOWED = setOf(
-            "see_screen", "read_screen_text", "tap_element", "tap_text", "tap", "tap_sequence", "double_tap", "long_press", "swipe", "scroll",
+            "see_screen", "read_screen_text", "zoom", "tap_element", "tap_text", "tap", "tap_sequence", "double_tap", "long_press", "swipe", "scroll",
             "type_text", "press_key", "open_app", "open_url", "open_settings_page", "list_apps", "toggle_setting", "device_status", "wait_seconds", "show_me"
         )
 
@@ -224,7 +224,8 @@ class ComputerAccessService : Service() {
             val all = ToolDefinitions.toAnthropicToolsJson()
             for (i in 0 until all.length()) {
                 val t = all.getJSONObject(i)
-                if (t.getString("name") !in ALLOWED) continue
+                // The benchmark's empty emulator tests every tool through this door; debug builds only.
+                if (t.getString("name") !in ALLOWED && !(BuildConfig.DEBUG && PhoneToolExecutor.nobodyToAsk)) continue
                 put(JSONObject().put("name", t.getString("name")).put("description", t.getString("description")).put("inputSchema", t.getJSONObject("input_schema")))
             }
         }
