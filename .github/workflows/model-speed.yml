@@ -1,6 +1,6 @@
-name: Free models as a checker
+name: Gemini 4 Live with deeper thinking
 
-# Runs only for the owner, from the "model-speed" branch. Free models only, about 64 requests in all.
+# Runs only for the owner, from the "model-speed" branch. Free models only, 16 short sessions in all.
 on:
   push:
     branches: [ model-speed ]
@@ -15,9 +15,6 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: gh run download 51492688387 -R "$GITHUB_REPOSITORY" -D /tmp/run && pip install -q pillow
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - run: python3 -u tools/modelspeed/answer_check.py /tmp/run
+      - run: pip install -q websockets && python3 -u tools/modelspeed/live_probe.py
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
