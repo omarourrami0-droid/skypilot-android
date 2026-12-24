@@ -122,9 +122,14 @@ class SkyPilotAgent(BaseAgent):
             line = raw.decode("utf-8", "replace").strip()
             if m := re.search(r"Executing tool: (.*?)( \[fg=.*)?$", line):
                 self.last = time.time()
-                self.reported = time.time() if m[1].startswith("report_result") else None
+                self.reported = None
                 self.verdict = None
                 self.steps.put(m[1])
+            elif "Tool report_result done" in line:  # not when it begins: the answer may be counted a second time first
+                self.reported = self.last = time.time()
+            elif m := re.search(r"Answer check: .*", line):
+                self.last = time.time()
+                logger.info(f"SkyPilot: {m[0]}")
             elif m := re.search(r"Approved without a person.*?: (\w+)", line):
                 logger.info(f"SkyPilot: approved without a person: {m[1]}")
             elif m := re.search(r"(?:Second opinion|Check afterwards): done=(\w+)", line):
