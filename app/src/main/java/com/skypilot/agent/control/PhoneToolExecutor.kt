@@ -561,6 +561,15 @@ class PhoneToolExecutor(
         earlyShot = SystemClock.uptimeMillis() to shots.async { a11y.captureScreenSmart(onHudHideForCapture) }
     }
 
+    /** The screen a touch has led to, also when it comes late. */
+    private suspend fun screenAfterTouch(a11y: SkyPilotAccessibilityService, beforeHash: Int, touchedAt: Long): ScreenSnapshot {
+        settleAndShoot(a11y)
+        val soon = a11y.extractSnapshot()
+        if (soon.structuralHash != beforeHash || !a11y.awaitLateAnswer(touchedAt)) return soon
+        settleAndShoot(a11y)
+        return a11y.extractSnapshot()
+    }
+
     /** Hands the early picture out once. One that is too old shows another moment, so it is thrown away. */
     private suspend fun takeEarlyShot(maxAgeMs: Long = 450L): android.graphics.Bitmap? {
         val (at, shot) = earlyShot ?: return null
@@ -927,14 +936,14 @@ class PhoneToolExecutor(
             delay(prefs.pointerTravelMs)
         }
 
+        val touchedAt = SystemClock.uptimeMillis()
         var ok = if (prefs.preferShizuku && ShizukuBridge.isReady() && !longPress) {
             a11y.pastOwnWindows { ShizukuBridge.tap(cx, cy) } || a11y.tapPx(cx.toFloat(), cy.toFloat())
         } else {
             a11y.tapPx(cx.toFloat(), cy.toFloat(), if (longPress) 750L else 60L)
         }
 
-        settleAndShoot(a11y)
-        var afterSnap = a11y.extractSnapshot()
+        var afterSnap = screenAfterTouch(a11y, snap.structuralHash, touchedAt)
         var changed = afterSnap.structuralHash != snap.structuralHash
         var usedFallbackClick = false
 
@@ -1057,14 +1066,14 @@ class PhoneToolExecutor(
             delay(prefs.pointerTravelMs)
         }
 
+        val touchedAt = SystemClock.uptimeMillis()
         var ok = if (prefs.preferShizuku && ShizukuBridge.isReady() && !longPress) {
             a11y.pastOwnWindows { ShizukuBridge.tap(cx, cy) } || a11y.tapPx(cx.toFloat(), cy.toFloat())
         } else {
             a11y.tapPx(cx.toFloat(), cy.toFloat(), if (longPress) 750L else 60L)
         }
 
-        settleAndShoot(a11y)
-        var afterSnap = a11y.extractSnapshot()
+        var afterSnap = screenAfterTouch(a11y, beforeSnap.structuralHash, touchedAt)
         var changed = afterSnap.structuralHash != beforeSnap.structuralHash
         var usedFallbackClick = false
 
@@ -1130,14 +1139,14 @@ class PhoneToolExecutor(
             delay(prefs.pointerTravelMs)
         }
 
+        val touchedAt = SystemClock.uptimeMillis()
         val ok = when {
             prefs.preferShizuku && ShizukuBridge.isReady() ->
                 a11y.pastOwnWindows { ShizukuBridge.tap(xPx, yPx) } || a11y.tapPx(xPx.toFloat(), yPx.toFloat())
             else -> a11y.tapPx(xPx.toFloat(), yPx.toFloat())
         }
 
-        settleAndShoot(a11y)
-        val afterSnap = a11y.extractSnapshot()
+        val afterSnap = screenAfterTouch(a11y, beforeHash, touchedAt)
         val changed = afterSnap.structuralHash != beforeHash
         val postJpeg = capturePostActionFrame(afterSnap)
         val payload = screenPayload(afterSnap)

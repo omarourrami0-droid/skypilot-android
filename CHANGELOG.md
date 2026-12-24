@@ -31,6 +31,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Files could not be opened or selected in the system's Files app: its list ignores the touches of an accessibility service, so SkyPilot now presses it by the click action.
 - A task started from SkyPilot's own screen could end at once with "blocked by the privacy shield".
 - An app that had just been closed was reported as already open and did not come up again.
+- A window that opens a second after the touch, such as the share sheet, was reported as "nothing changed".
 - Icons without a name are now marked as such, so that the model looks at the picture instead of guessing: it had taken Send for Attach.
 - SkyPilot never tries out user names or passwords it was not given.
 - SkyPilot now knows the phone's date, and does not write next year's.

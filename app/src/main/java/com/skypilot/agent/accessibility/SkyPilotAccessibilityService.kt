@@ -891,6 +891,19 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * A button took the click but the screen is still the same: the window it opens may need another second, as the share sheet does.
+     * A model that is told "nothing changed" at that moment presses again or gives up. True when something has moved by [maxMs].
+     */
+    suspend fun awaitLateAnswer(touchedAt: Long, maxMs: Long = 1_300L): Boolean {
+        if (lastClickSeenAt < touchedAt) return false
+        val seen = lastScreenChangeAtMs
+        return withTimeoutOrNull(maxMs) {
+            while (lastScreenChangeAtMs == seen) delay(40)
+            true
+        } ?: false
+    }
+
     private suspend fun dispatchGestureSuspend(gesture: GestureDescription): Boolean = pastOwnWindows { dispatch(gesture) }
 
     private suspend fun dispatch(gesture: GestureDescription): Boolean =
