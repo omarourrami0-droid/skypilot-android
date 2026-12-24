@@ -156,6 +156,8 @@ class SkyPilotAgent(BaseAgent):
                     self.verdict = m[1] == "true"
                 elif m[2] == "false":  # the objection did not stand, so the task is over
                     self.verdict = True
+                elif m[2] == "true":  # it goes on, and is not reported any more
+                    self.reported = self.verdict = None
             elif m := re.search(r"Usage: in (\d+), cached (\d+), out (\d+)", line):
                 for k, v in zip(("in", "cached", "out"), m.groups()):
                     self.used[k] += int(v)
