@@ -3,13 +3,13 @@ name: MobileWorld benchmark
 # Runs only for the owner, from the "benchmark" branch: GitHub gives secrets to nobody else's pull request.
 on:
   push:
-    branches: [ benchmark ]
+    branches: [ benchmark, 'benchmark-*' ]
 
 permissions:
   contents: read
 
 concurrency:
-  group: mobileworld
+  group: mobileworld-${{ github.ref_name }}
   cancel-in-progress: true
 
 env:
@@ -24,15 +24,10 @@ jobs:
       max-parallel: 1 # one after the other: they share one key and its limit of tokens per minute
       matrix:
         include:
-          - model: GEMINI_4_LIVE
+          - model: GEMINI_LIVE_1
             secret: GEMINI_API_KEY
-            part: "1/3"
-          - model: GEMINI_4_LIVE
-            secret: GEMINI_API_KEY
-            part: "2/3"
-          - model: GEMINI_4_LIVE
-            secret: GEMINI_API_KEY
-            part: "3/3"
+            thinking: low
+            tasks: CheckConferenceDurationTask,CheckDeduplicatedEventsTask,ScheduleCoffeeTimeViaSmsTask,CountFileLinesTask,CheckConferenceAndSendSmsTask1,AdjustFontIconMaximumTask,CheckEventTimeTask,MastodonFollowTask,SetAlarmTask,CloseFlightModeTask,OpenFlightModeTask,AdjustBrightnessMaximumTask,AdjustBrightnessMinimumTask
           # Costs money. Put it back only after the owner has agreed to the sum in "budget" (dollars for the whole run):
           # - model: OPENAI_GPT_LIVE_1_2
           #   secret: OPENAI_API_KEY
