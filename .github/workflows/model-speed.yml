@@ -1,6 +1,6 @@
-name: Gemini 4 Live with deeper thinking
+name: Small copies of a run's recordings
 
-# Runs only for the owner, from the "model-speed" branch. Free models only, 16 short sessions in all.
+# Runs only from the "model-speed" branch. No key, no model.
 on:
   push:
     branches: [ model-speed ]
@@ -10,11 +10,19 @@ permissions:
   actions: read
 
 jobs:
-  check:
+  shrink:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - run: pip install -q websockets && python3 -u tools/modelspeed/live_probe.py
+      - run: |
+          sudo apt-get install -y -qq imagemagick >/dev/null
+          gh run download 51626902271 -R "$GITHUB_REPOSITORY" -D /tmp/run
+          cd /tmp/run && find . -name '*backup*' -prune -exec rm -rf {} + ; du -sm .
+          find . -name '*.png' -print0 | xargs -0 -P 4 -n 20 mogrify -format jpg -resize 432x -quality 62 && find . -name '*.png' -delete; du -sm .
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: small
+          path: /tmp/run
+          retention-days: 10
