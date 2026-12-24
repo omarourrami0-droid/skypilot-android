@@ -128,6 +128,14 @@ jobs:
           done
           cd ~/mw && find traj_logs -name result.txt | sort | while read -r f; do echo "$(basename "$(dirname "$f")"): $(tr '\n' ' ' < "$f")"; done | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Keep the pictures small
+        if: always()
+        run: |
+          sudo apt-get install -y -qq imagemagick > /dev/null
+          cd ~/mw/traj_logs && find . -name '*backup*' -prune -exec rm -rf {} + ; du -sm .
+          # A bundle for the benchmark's authors needs the full pictures: leave this step out for that run.
+          find . -name '*.png' -print0 | xargs -0 -r -P 4 -n 20 mogrify -format jpg -resize 540x -quality 65 && find . -name '*.png' -delete; du -sm .
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
