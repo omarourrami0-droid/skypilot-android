@@ -147,11 +147,15 @@ class SkyPilotAgent(BaseAgent):
                 logger.info(f"SkyPilot: {m[0]}")
             elif m := re.search(r"Approved without a person.*?: (\w+)", line):
                 logger.info(f"SkyPilot: approved without a person: {m[1]}")
-            elif m := re.search(r"((?:Second opinion|Check afterwards): (?:done=)?(\w+)|Task opened again: \w+|Model stopped early.*|Report completed=.*)", line):
-                logger.info(f"SkyPilot: {m[1]}")
+            elif m := re.search(r"Tool \w+ (?:refused|loop_status|replan).*|Tool \w+ done -> ok=false.*", line):
+                logger.info(f"SkyPilot: {m[0][:220]}")
+            elif m := re.search(r"(?:Second opinion|Check afterwards|Another voice): (?:done=)?(\w+).*|Task opened again: (\w+)|Model stopped early.*|Report completed=.*", line):
+                logger.info(f"SkyPilot: {m[0][:260]}")
                 self.last = time.time()
-                if m[2] in ("true", "false"):
-                    self.verdict = m[2] == "true"
+                if m[1] in ("true", "false") and "Another voice" not in m[0]:
+                    self.verdict = m[1] == "true"
+                elif m[2] == "false":  # the objection did not stand, so the task is over
+                    self.verdict = True
             elif m := re.search(r"Usage: in (\d+), cached (\d+), out (\d+)", line):
                 for k, v in zip(("in", "cached", "out"), m.groups()):
                     self.used[k] += int(v)
