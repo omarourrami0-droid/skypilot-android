@@ -106,11 +106,18 @@ class PhoneToolExecutor(
     /** What this task has shown so far, for the second count of an answer. */
     val seenScreens = SeenScreens()
 
+    /** Whether the task asks for a number: only then the screens are kept, without the marks drawn for the working model. */
+    @Volatile
+    var isCounting: () -> Boolean = { false }
+
     private fun remember(tool: String, outcome: ToolCallOutcome) {
-        when {
-            tool in READING_TOOLS -> seenScreens.add(outcome.resultJson.toString().take(6_000), null)
-            outcome.inlineJpegBytes != null -> seenScreens.add(lastDeliveredSnap?.elements.orEmpty().joinToString(" | ") { it.primaryLabel().take(120) }, outcome.inlineJpegBytes)
-        }
+        if (tool in READING_TOOLS && isCounting()) seenScreens.add(outcome.resultJson.toString().take(6_000), null)
+    }
+
+    private fun rememberPicture(source: android.graphics.Bitmap, snap: ScreenSnapshot?) {
+        if (snap == null || snap.packageName == context.packageName || !isCounting()) return
+        val clean = ScreenAnnotator.encodeFrame(source, snap, drawSetOfMarks = false, redactSensitiveFields = prefs.privacyBlurEnabled, longEdge = 1_600)
+        seenScreens.add("${snap.packageName} ${snap.structuralHash}", clean)
     }
 
     /** Skills switched on by the owner, read at the start of a session, and the apps whose skill the model already has. */
@@ -630,6 +637,7 @@ class PhoneToolExecutor(
             } ?: return@withTimeoutOrNull null
             try {
                 notePicture(bmp)
+                rememberPicture(bmp, snap)
                 ScreenAnnotator.encodeFrame(
                     source = bmp,
                     snapshot = snap,

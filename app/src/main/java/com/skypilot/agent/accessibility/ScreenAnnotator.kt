@@ -23,11 +23,12 @@ object ScreenAnnotator {
         source: Bitmap,
         snapshot: ScreenSnapshot?,
         drawSetOfMarks: Boolean,
-        redactSensitiveFields: Boolean = true
+        redactSensitiveFields: Boolean = true,
+        longEdge: Int = MAX_LONG_EDGE
     ): ByteArray {
         val srcW = source.width.coerceAtLeast(1)
         val srcH = source.height.coerceAtLeast(1)
-        val scale = (MAX_LONG_EDGE.toFloat() / max(srcW, srcH)).coerceAtMost(1f)
+        val scale = (longEdge.toFloat() / max(srcW, srcH)).coerceAtMost(1f)
         val outW = (srcW * scale).toInt().coerceAtLeast(1)
         val outH = (srcH * scale).toInt().coerceAtLeast(1)
 

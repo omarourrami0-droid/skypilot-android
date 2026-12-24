@@ -40,9 +40,19 @@ class AnswerCheckerTest {
         assertNull(AnswerChecker.decide("There are 5 days", listOf(eight)))
         assertTrue(AnswerChecker.decide("There are 5 days", listOf(eight, eight))!!.contains("gives 8"))
         assertTrue(AnswerChecker.decide("5", listOf(eight, Finding(7.0, true, "x"), eight))!!.contains("gives 8"))
-        assertNull(AnswerChecker.decide("5", listOf(eight, Finding(7.0, true, "x"))))
         assertNull("one of them agrees with the assistant", AnswerChecker.decide("8 أيام", listOf(eight, Finding(9.0, true, "x"))))
         assertNull(AnswerChecker.decide("5", emptyList()))
+    }
+
+    @Test
+    fun `two different counts against the answer send it back, a weak ally does not save it`() {
+        val nine = Finding(9.0, true, "Trip A")
+        val twelve = Finding(12.0, true, "Trip B")
+        val back = AnswerChecker.decide("2", listOf(nine, twelve, Finding(2.0, true, "", quick = false)))!!
+        assertTrue(back.contains("gives 9: Trip A") && back.contains("gives 12: Trip B"))
+        assertNull("one against one: the ally counts", AnswerChecker.decide("2", listOf(nine, Finding(2.0, true, "", quick = false))))
+        assertTrue(AnswerChecker.settled("2", listOf(nine, twelve)))
+        assertFalse(AnswerChecker.settled("2", listOf(Finding(2.0, true, "", quick = false))))
     }
 
     @Test
@@ -79,6 +89,7 @@ class AnswerCheckerTest {
     @Test
     fun `the request names thinking and carries words and pictures`() {
         val body = JSONObject(AnswerChecker.body("How many?", listOf("one | two" to null), "high"))
+        assertFalse(body.toString().contains("inline_data"))
         assertEquals("high", body.getJSONObject("generationConfig").getJSONObject("thinkingConfig").getString("thinkingLevel"))
         val parts = body.getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
         assertTrue(parts.getJSONObject(1).getString("text").contains("one | two"))

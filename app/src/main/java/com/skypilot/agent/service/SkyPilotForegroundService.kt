@@ -352,6 +352,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
                 lastToolVisualAtMs = System.currentTimeMillis()
             }
         )
+        toolExecutor.isCounting = { AnswerChecker.isAboutNumbers(taskDriver.title) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
