@@ -161,6 +161,11 @@ class PhoneToolExecutor(
         val safeArgs = sanitizeArgsForLog(request.name, args, a11y?.isFocusedFieldPassword() == true)
         Log.i(TAG, "Executing tool: ${request.name}($safeArgs) [fg=$fgPkg]")
 
+        // Asking the owner to approve something that cannot run anyway once cost ten seconds in the middle of a task.
+        if (request.name in SHIZUKU_ONLY_TOOLS && !ShizukuBridge.isReady()) {
+            return@withContext errorOutcome(request, "${request.name} is not available on this phone. Do not call it again; use taps, type_text or press_key instead.")
+        }
+
         // 1. Code-enforced Policy & Prompt Injection Taint evaluation across ALL visible windows
         val policy = SafetyGuard.evaluateTool(
             toolName = request.name,
@@ -190,11 +195,6 @@ class PhoneToolExecutor(
                 confirmOrNull(request, policy)?.let { return@withContext it }
             }
             SafetyGuard.DecisionType.ALLOW -> Unit
-        }
-
-        // Asking the owner to approve something that cannot run anyway once cost ten seconds in the middle of a task.
-        if (request.name in SHIZUKU_ONLY_TOOLS && !ShizukuBridge.isReady()) {
-            return@withContext errorOutcome(request, "${request.name} is not available on this phone. Do not call it again; use taps, type_text or press_key instead.")
         }
 
         refusalFor(request.name)?.let { why ->

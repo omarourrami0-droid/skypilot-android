@@ -32,6 +32,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - A task started from SkyPilot's own screen could end at once with "blocked by the privacy shield".
 - An app that had just been closed was reported as already open and did not come up again.
 - A window that opens a second after the touch, such as the share sheet, was reported as "nothing changed".
+- SkyPilot asked for approval of shell commands on phones that cannot run them, and waited for the answer.
 - Icons without a name are now marked as such, so that the model looks at the picture instead of guessing: it had taken Send for Attach.
 - SkyPilot never tries out user names or passwords it was not given.
 - SkyPilot now knows the phone's date, and does not write next year's.
