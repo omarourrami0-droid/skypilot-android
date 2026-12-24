@@ -1,19 +1,23 @@
-name: Speed of the free models
+name: Free models as a checker
 
-# Runs only for the owner, from the "model-speed" branch. Free models only, about 70 requests in all.
+# Runs only for the owner, from the "model-speed" branch. Free models only, about 64 requests in all.
 on:
   push:
     branches: [ model-speed ]
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  speed:
+  check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: python3 tools/modelspeed/speed.py
+      - run: gh run download 51492688387 -R "$GITHUB_REPOSITORY" -D /tmp/run && pip install -q pillow
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: python3 -u tools/modelspeed/answer_check.py /tmp/run
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
