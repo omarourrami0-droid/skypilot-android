@@ -88,6 +88,7 @@
             android:name=".control.ReadFileActivity"
             android:excludeFromRecents="true"
             android:exported="false"
+            android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- Primary Full-Screen Observation, Composite Capture, Overlay & Control Accessibility Service -->

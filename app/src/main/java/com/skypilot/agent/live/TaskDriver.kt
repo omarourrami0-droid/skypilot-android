@@ -42,6 +42,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     private var stalls = 0
     private var reads = 0
     private var askedForItems = false
+    private var toldToReport = false
     private var askedToSearch = false
 
     /** A check has opened the task again. What is on the screen may be finished work, so it is looked at before anything is touched. */
@@ -117,6 +118,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         stalls = 0
         if (!continues) reads = 0
         askedForItems = false
+        toldToReport = false
         askedToSearch = false
         reopened = false
         looked = true
@@ -237,11 +239,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
             }
             if (otherWays++ >= MAX_OTHER_WAYS) return accept()
             actionsAtRefusal = actions
-            return Reply.NotYet(
-                "Do not give up yet. The user asked: \"$request\". Look at this fresh screen and take a route you have not tried: tap the result row, scroll to the end, " +
-                    "open the menus (also a title with a small arrow), the app's own search with fewer words, tapping by coordinates from the picture, " +
-                    "or the service's website in the browser if the app lacks the setting. If that fails too, report completed=false and say exactly what blocks it."
-            )
+            return Reply.NotYet(anotherWay())
         }
         if (blocker != null && blockers++ < MAX_BLOCKERS) return Reply.NotYet("Not finished: $blocker Do only that, then report again.")
         if (nothingFound && !askedToSearch && !conditional.containsMatchIn(request)) {
@@ -281,6 +279,10 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         return done.toInt() >= all.toInt()
     }
 
+    private fun anotherWay() = "Do not give up yet. The user asked: \"$request\". Look at this fresh screen and take a route you have not tried: tap the result row, scroll to the end, " +
+        "open the menus (also a title with a small arrow), the app's own search with fewer words, tapping by coordinates from the picture, " +
+        "or the service's website in the browser if the app lacks the setting. If that fails too, report completed=false and say exactly what blocks it."
+
     private fun accept(): Reply {
         closed = true
         finishedAtMs = now()
@@ -313,6 +315,16 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
             return Next.GoOn("[Automatic check, not the user] You said you would do it, but nothing has happened on the phone yet: \"$request\". Do it now with your tools.")
         }
         if (isQuestion(reply) && !asksPermissionToContinue(reply)) return Next.Stop
+        // Said in passing instead of reported: nobody would have counted it again, or asked for another way.
+        if (reply.isNotEmpty() && AnswerChecker.isAboutNumbers(request) && !toldToReport) {
+            toldToReport = true
+            return Next.GoOn("[Automatic check, not the user] You gave your answer in words only. Call report_result now, with every counted item in working and just the answer in result.")
+        }
+        if (givesUp.containsMatchIn(reply) && otherWays < MAX_OTHER_WAYS) {
+            otherWays++
+            actionsAtRefusal = actions
+            return Next.GoOn("[Automatic check, not the user] " + anotherWay())
+        }
         if (reply.isNotEmpty() && !isPromise(reply) && !isQuestion(reply)) return Next.CheckScreen
         return goOn()
     }
@@ -340,6 +352,11 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         private const val MAX_RECOUNTS = 2
         private const val MAX_EMPTY_REPORTS = 2
         private const val MAX_STALLS = 2
+        private val givesUp = Regex(
+            "\\b(?:unable to|can(?:no|')t|could(?: not|n't)|not able to|failed to|impossible|no way to|je ne peux pas|je n'ai pas pu|impossible de|no puedo|no pude)\\b|" +
+                "لا أستطيع|لم أستطع|لا يمكنني|لم أتمكن|ماقدرتش|ما قدرتش|مقدرتش|تعذر|无法|不能",
+            RegexOption.IGNORE_CASE
+        )
         private val READING_TOOLS = setOf("read_file", "read_document", "read_screen_text")
 
         /** Getting to a place undoes nothing. */

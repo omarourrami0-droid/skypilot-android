@@ -2406,15 +2406,21 @@ class PhoneToolExecutor(
         ReadFileActivity.picked = answer
         context.startActivity(Intent(context, ReadFileActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
         for (i in 0 until 40) if (a11y.refreshTrueForegroundPackage().endsWith(".documentsui")) break else delay(100)
-        for (page in 0 until 12) {
-            a11y.settle(firstMs = 500L)
+        // The picker comes up empty and fills a second or two later: an empty list is no answer yet.
+        fun files() = a11y.extractSnapshot().elements.count { it.primaryLabel().contains(Regex("\\.[A-Za-z0-9]{2,5}\\b")) }
+        for (i in 0 until 40) if (files() > 0) break else delay(150)
+        for (page in 0 until MAX_PAGES) {
+            a11y.settle(firstMs = 250L)
             val row = a11y.findElementsByText(wanted, exact = false).filter { !it.editable }.minByOrNull { abs(it.primaryLabel().length - wanted.length) }
             if (row != null) {
                 val (x, y) = a11y.touchPoint(row) ?: return null
                 a11y.tapPx(x.toFloat(), y.toFloat())
                 return withTimeoutOrNull(5_000L) { answer.await() }
             }
-            if (!a11y.scrollPage("down")) return null
+            if (!a11y.scrollPage("down")) {
+                delay(600)
+                if (!a11y.scrollPage("down")) return null
+            }
         }
         return null
     }

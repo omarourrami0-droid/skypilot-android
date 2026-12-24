@@ -92,6 +92,18 @@ class LearnedFromLeadersTest {
     }
 
     @Test
+    fun `an answer or an apology in passing is no report`() {
+        val counting = driver("How many days did I book?").apply { onAction("tap", true) }
+        assertTrue((counting.onIdle("You booked two days.") as TaskDriver.Next.GoOn).message.contains("report_result"))
+        assertEquals("asked once", TaskDriver.Next.CheckScreen, counting.onIdle("You booked two days."))
+        val stuck = driver("Send Anna the file").apply { onAction("tap", true) }
+        assertTrue((stuck.onIdle("I'm sorry, I am unable to open the file.") as TaskDriver.Next.GoOn).message.contains("Do not give up"))
+        assertTrue(stuck.onIdle("ما قدرتش نفتح الملف.") is TaskDriver.Next.GoOn)
+        assertEquals("twice at most", TaskDriver.Next.CheckScreen, stuck.onIdle("I could not do it."))
+        assertEquals(TaskDriver.Next.CheckScreen, driver("Send Anna the file").apply { onAction("tap", true) }.onIdle("The file is on its way."))
+    }
+
+    @Test
     fun `an answer read from a file alone is checked too`() {
         val d = driver("How many lines does the file have?")
         assertFalse(d.mayRecount())
