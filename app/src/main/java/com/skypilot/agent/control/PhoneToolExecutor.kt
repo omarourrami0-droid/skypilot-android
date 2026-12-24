@@ -169,7 +169,7 @@ class PhoneToolExecutor(
     private var lastPicture: IntArray? = null
 
     /** Compares a tiny grey copy of the screen with the previous one; the clock or a cursor is too small to count. */
-    private fun notePicture(bitmap: android.graphics.Bitmap) {
+    private fun greyCopy(bitmap: android.graphics.Bitmap): IntArray {
         val w = 27
         val h = 58
         val small = android.graphics.Bitmap.createScaledBitmap(bitmap, w, h, true)
@@ -177,6 +177,11 @@ class PhoneToolExecutor(
         small.getPixels(now, 0, w, 0, 0, w, h)
         if (small !== bitmap) small.recycle()
         for (i in now.indices) now[i] = ((now[i] shr 16 and 255) * 3 + (now[i] shr 8 and 255) * 6 + (now[i] and 255)) / 10
+        return now
+    }
+
+    private fun notePicture(bitmap: android.graphics.Bitmap) {
+        val now = greyCopy(bitmap)
         val before = lastPicture
         lastPicture = now
         if (before != null && now.indices.count { kotlin.math.abs(now[it] - before[it]) > 22 } > now.size / 90) pictureVersion++
@@ -622,7 +627,22 @@ class PhoneToolExecutor(
             settleAndShoot(a11y)
             now = a11y.extractSnapshot()
         }
-        return if (now.packageName == "unknown") drawnScreen(a11y) else now
+        if (now.packageName == "unknown") return drawnScreen(a11y)
+        // The screen has gone dark, but what is to appear on it has not: a question of the phone was once answered blindly by the next touch.
+        if (now.structuralHash == beforeHash && hasDarkened()) {
+            val windowsBefore = a11y.appWindowIds()
+            withTimeoutOrNull(1_600L) { while (a11y.appWindowIds() == windowsBefore && a11y.extractSnapshot().structuralHash == beforeHash) delay(120) }
+            settleAndShoot(a11y)
+            now = a11y.extractSnapshot()
+        }
+        return now
+    }
+
+    /** Whether the picture just taken is the last one behind a dark veil, with nothing new in front of it. */
+    private suspend fun hasDarkened(): Boolean {
+        val before = lastPicture ?: return false
+        val shot = earlyShot?.second?.await() ?: return false
+        return onlyDarker(before, greyCopy(shot))
     }
 
     /** One window has gone and the next has not drawn anything yet: a picture of that moment shows an empty screen. */
@@ -637,13 +657,16 @@ class PhoneToolExecutor(
         return now
     }
 
-    /** Waits while an opened app or page is still empty. False when it is empty even then. */
-    private suspend fun awaitContents(a11y: SkyPilotAccessibilityService, mostMs: Long = Long.MAX_VALUE): Boolean {
+    /** Waits while an opened app or page is still empty, as long as that may help or for [exactlyMs]. False when it is still loading even then. */
+    private suspend fun awaitContents(a11y: SkyPilotAccessibilityService, exactlyMs: Long? = null): Boolean {
         val from = SystemClock.uptimeMillis()
         var waited = false
         while (true) {
-            val worth = a11y.emptyForNow() ?: break
-            if (SystemClock.uptimeMillis() - from >= minOf(worth, mostMs)) return false
+            val empty = a11y.emptyForNow() ?: break
+            if (SystemClock.uptimeMillis() - from >= (exactlyMs ?: empty.worthMs)) {
+                if (!empty.loading && exactlyMs == null) a11y.rememberWordless()
+                return !empty.loading
+            }
             waited = true
             delay(200)
         }
@@ -652,7 +675,7 @@ class PhoneToolExecutor(
     }
 
     private fun JSONObject.putLoading(drawn: Boolean): JSONObject =
-        if (drawn) this else put("still_loading", true).put("next", "It is open but still empty. Use wait_seconds or look again; do not open it a second time.")
+        if (drawn) this else put("still_loading", true).put("next", "It is open but still loading. If the picture shows nothing useful yet, use wait_seconds; do not open it a second time.")
 
     /** What a touch has switched. A model does not see a small star change, and pressed it again. */
     private fun JSONObject.putSwitched(before: UiElement, after: ScreenSnapshot): JSONObject {
@@ -1313,7 +1336,7 @@ class PhoneToolExecutor(
         // Whoever counts, counts from the top. Asked for the fifth of three, nothing is touched: it used to be the first one.
         val inOrder = if (req.arguments.has("occurrence")) LiveTarget.inReadingOrder(matches) else emptyList()
         val counted = occurrence > 0 || inOrder.count { it.inList } > 1
-        val el = (if (counted) inOrder.getOrNull(occurrence) else matches.first()) ?: return visualError(
+        val el = (if (counted) LiveTarget.number(occurrence, inOrder) else matches.first()) ?: return visualError(
             req, a11y, "Nothing was touched: there are only ${inOrder.size} matches for '$query' on this screen, counted from 0: " +
                 inOrder.take(12).mapIndexed { i, m -> "$i '${m.primaryLabel().take(30)}' at y=${m.normCenterY}" }.joinToString("; ") + ". Scroll if the one you want is further down."
         )
@@ -1781,7 +1804,7 @@ class PhoneToolExecutor(
             for (i in 0 until 14) if (a11y.keyboardBounds() == null) delay(100) else break
         }
         val looksLikeSearch = searchFieldRegex.containsMatchIn("${field?.hint} ${field?.contentDesc} ${field?.viewId?.substringAfterLast('/')}")
-        if (!looksLikeSearch) holdBack(text, "typed", field?.viewId.orEmpty() + field?.hint.orEmpty(), inForm = !submit)?.let { return visualError(req, a11y, it) }
+        if (!looksLikeSearch) holdBack(text, "typed", field?.viewId.orEmpty() + field?.hint.orEmpty(), inForm = !submit && snap.elements.count { it.editable } > 1)?.let { return visualError(req, a11y, it) }
         if (submit) enforceSubmitConfirmation(req, field, a11y)?.let { return it }
         // Whoever searches for something new never wants it glued to the last search.
         val clearFirst = req.arguments.optBoolean("clear_first", false) || looksLikeSearch
@@ -1924,7 +1947,7 @@ class PhoneToolExecutor(
                 .put("field_now", if (isSensitive) "[REDACTED]" else fieldNow)
                 .put("submitted", alreadySubmitted)
                 .apply {
-                    val before = field?.takeIf { clearFirst && ok && !isSensitive && !looksLikeSearch && !it.isPassword && it.text != it.hint }?.text?.trim().orEmpty()
+                    val before = field?.takeIf { clearFirst && ok && !isSensitive && !looksLikeSearch && !it.isPassword && it.text != it.hint && !isPrivacyShieldActive(a11y).first }?.text?.trim().orEmpty()
                     if (before.isNotEmpty() && before != text.trim()) put("replaced", "The field held \"${before.take(60)}\" before. If the app had filled that in itself, put it back.")
                     if (typeRes.enterAddsLine) put("next", "Not sent: Enter adds a line in this app. Check field_now, then tap its send button once.")
                     if (!ok) put("next", "field_now is not what was asked. Do not send it. Call type_text again with clear_first=true.")
@@ -2341,50 +2364,48 @@ class PhoneToolExecutor(
      * saved there: that is what was asked for. An editor left open was often forgotten, and the next event never got into it.
      */
     private suspend fun addInCalendarApp(req: ToolCallRequest, intent: Intent, title: String, readable: String): ToolCallOutcome {
-        val a11y = SkyPilotAccessibilityService.instance
+        val filledIn = "The calendar's editor is open with everything filled in, but the event is NOT saved yet. Compare the date and time with the request, then press Save (or the tick) once."
         val calendars = context.packageManager.queryIntentActivities(intent, 0).map { it.activityInfo.packageName }.toSet()
-        fun holds() = a11y?.extractSnapshot()?.elements?.any { it.editable && it.text.trim() == title } == true
-        suspend fun opened(mostMs: Long): Boolean {
-            val from = SystemClock.uptimeMillis()
-            var inFront = 0L
-            while (SystemClock.uptimeMillis() - from < mostMs) {
-                if (a11y != null && a11y.refreshTrueForegroundPackage() in calendars) {
-                    if (holds()) return true
-                    if (inFront == 0L) inFront = SystemClock.uptimeMillis() else if (SystemClock.uptimeMillis() - inFront > 1_400L) return false
-                }
-                delay(200)
-            }
-            return false
+        val a11y = SkyPilotAccessibilityService.instance
+        // An editor of its own: an unsaved one that somebody left open would only be brought to the front again, with the old event in it.
+        intent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+        if (a11y == null) {
+            context.startActivity(intent)
+            return okOutcome(req, JSONObject().put("ok", true).put("verified", false).put("user_action_required", true).put("note", filledIn).put("title", title).put("filled_in", readable))
         }
-        val already = holds()
-        context.startActivity(intent)
-        var ready = opened(4_000L)
-        if (!ready && a11y != null && !already) {
-            // An editor somebody left open is only brought to the front again, with the old event in it. This one needs its own.
-            context.startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
-            ready = opened(4_000L)
-        }
+        val words = UiTreeExtractor.normalizeSearchText(title)
+        fun holds() = a11y.extractSnapshot().elements.any { it.editable && UiTreeExtractor.normalizeSearchText(it.text) == words }
+        val before = a11y.refreshTrueForegroundPackage()
+        // Already filled in and on the screen, from a call before or by the owner: whose dates these are, nobody knows, so it is not saved blindly.
+        val already = before in calendars && holds()
+        if (!already) context.startActivity(intent)
+        val ready = withTimeoutOrNull(5_000L) {
+            while (!(a11y.refreshTrueForegroundPackage() in calendars && holds())) delay(200)
+            true
+        } == true
         var saved = false
-        var note = "The calendar did not take this event. Look at the picture and add it there by hand."
-        if (ready && a11y != null) {
-            note = "The calendar's editor is open with everything filled in, but the event is NOT saved yet. Compare the date and time with the request, then press Save (or the tick) once."
-            val save = a11y.liveSnapshot().elements.filter { it.clickable && !it.editable && !it.disabled && isSaveButton(it.text, it.contentDesc, it.viewId) }.singleOrNull()
-            if (save != null && !already) {
+        var note = if (ready) filledIn else "The calendar did not show this event. Look at the picture: if the phone asks which calendar to use, that has to be answered first."
+        if (ready && !already) {
+            a11y.settle(firstMs = 200L)
+            val save = a11y.extractSnapshot().elements.filter { it.clickable && !it.editable && !it.disabled && isSaveButton(it.text, it.contentDesc, it.viewId) }.singleOrNull()
+            val at = save?.let { a11y.touchPoint(it) }
+            if (save != null && at != null) {
                 enforceTapTargetConfirmation(req, save.primaryLabel(), save.viewId, a11y)?.let { return it }
-                val at = a11y.touchPoint(save)
-                if (at != null && a11y.tapPx(at.first.toFloat(), at.second.toFloat(), 60L)) {
-                    val until = SystemClock.uptimeMillis() + 2_600L
-                    while (!saved && SystemClock.uptimeMillis() < until) {
-                        delay(200)
-                        saved = !holds()
+                if (a11y.tapPx(at.first.toFloat(), at.second.toFloat(), 60L)) {
+                    // Gone twice in a row, and the calendar or the app of before is in front: a question of the phone or a call hides an editor, too.
+                    var gone = 0
+                    val until = SystemClock.uptimeMillis() + 3_000L
+                    while (gone < 2 && SystemClock.uptimeMillis() < until) {
+                        delay(220)
+                        gone = if (holds() || a11y.refreshTrueForegroundPackage().let { it !in calendars && it != before }) 0 else gone + 1
                     }
-                    a11y.settle(firstMs = 200L)
+                    saved = gone >= 2
                     note = if (saved) "Saved. The calendar may show another day or month now: that is normal, do not add the event again."
-                        else "Save was pressed, but the editor is still open. Look what the calendar asks for, answer it, and press Save once more only if the event is not there."
+                        else "Save was pressed, but it could not be seen whether the event is saved. If the calendar asks something, answer it. Look at that day in the calendar before you add the event again."
                 }
             }
         }
-        val snap = a11y?.extractSnapshot()
+        val snap = a11y.extractSnapshot()
         val picture = capturePostActionFrame(snap)
         lastDeliveredSnap = snap
         onStepRecorded(MissionStepSummary("calendar_add", AppStrings.stepSummaryLabel("calendar_add", title, prefs.uiLanguage), verified = saved))
@@ -2393,7 +2414,7 @@ class PhoneToolExecutor(
             JSONObject().put("ok", true).put("verified", saved).put("title", title).put(if (saved) "saved_as" else "filled_in", readable).put("note", note)
                 .apply { if (!saved) put("user_action_required", true) }
                 .put("screenshot_attached", picture != null)
-                .apply { if (snap != null) put("screen_now", screenPayload(snap, diff = false)) },
+                .put("screen_now", screenPayload(snap, diff = false)),
             picture
         )
     }
@@ -3257,8 +3278,10 @@ class PhoneToolExecutor(
     private suspend fun handleWaitSeconds(req: ToolCallRequest): ToolCallOutcome {
         val sec = req.arguments.optDouble("seconds", 1.5).coerceIn(0.3, 10.0)
         val a11y = SkyPilotAccessibilityService.instance
+        val from = SystemClock.uptimeMillis()
         // Waiting for an empty page to fill ends when it has filled.
-        if (a11y?.emptyForNow() != null) awaitContents(a11y, (sec * 1000).toLong()) else delay((sec * 1000).toLong())
+        if (a11y?.emptyForNow()?.loading == true) awaitContents(a11y, (sec * 1000).toLong()) else delay((sec * 1000).toLong())
+        val waited = (SystemClock.uptimeMillis() - from) / 100 / 10.0
         val snap = a11y?.extractSnapshot()
         val postJpeg = capturePostActionFrame(snap)
         val payload = snap?.let { screenPayload(it) }
@@ -3267,7 +3290,7 @@ class PhoneToolExecutor(
             req,
             JSONObject()
                 .put("ok", true)
-                .put("waited_seconds", sec)
+                .put("waited_seconds", waited)
                 .put("screenshot_attached", postJpeg != null)
                 .apply { if (payload != null) put("screen_now", payload) },
             postJpeg
@@ -3343,6 +3366,13 @@ class PhoneToolExecutor(
         fun isSaveButton(text: String, desc: String, viewId: String): Boolean =
             listOf(text, desc).any { it.isNotBlank() && UiTreeExtractor.normalizeSearchText(it) in saveWords } ||
                 viewId.substringAfterLast('/').lowercase().split('_').let { "save" in it || it == listOf("action", "done") }
+
+        /** Whether [now] is [before] with the light turned down: nearly everything darker, and nothing bright put in front of it. */
+        fun onlyDarker(before: IntArray, now: IntArray): Boolean {
+            if (before.size != now.size) return false
+            val bright = before.indices.filter { before[it] > 40 }
+            return bright.size > before.size / 3 && bright.count { now[it] < before[it] * 0.8 } > bright.size * 0.88
+        }
 
         /** "5." is a number and a full stop: whoever asked for a number gets the number. */
         fun bareNumber(result: String): String = if (Regex("[^\\p{L}]*\\d\\.").matches(result)) result.dropLast(1) else result

@@ -115,6 +115,14 @@ class LoopDetector(private val windowSize: Int = 8) {
             return escalate("The same $tool was done $SAME_TARGET_LIMIT times in a row.", screenHash)
         }
 
+        // Pattern 1c: the same switch on, off, on, off. Each touch does change the screen, and tells somebody about a like that is gone again.
+        if (n >= 4) {
+            val last = list.takeLast(4)
+            if (last.all { it.tool == tool && it.argsKey == argsKey } && tool in setOf("tap", "tap_element", "tap_text") &&
+                last[0].screenHash == last[2].screenHash && last[1].screenHash == last[3].screenHash && last[0].screenHash != last[1].screenHash
+            ) return escalate("The same $tool switches something on and off again. Look at its state (selected, checked) and leave it as it was asked for.", screenHash)
+        }
+
         // Pattern 2: Oscillation A -> B -> A -> B on unchanged screen hashes
         if (n >= 4) {
             val a1 = list[n - 4]

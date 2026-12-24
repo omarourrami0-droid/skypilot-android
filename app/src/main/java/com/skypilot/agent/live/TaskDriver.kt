@@ -27,6 +27,10 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         data class GoOn(val message: String) : Next
     }
 
+    /** A check has already sent reported work back once. That was its last word. */
+    val wasReopened: Boolean
+        @Synchronized get() = openedAgain >= 1
+
     private var request = ""
     private var context = ""
     private var lastRequest = ""
@@ -41,6 +45,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     private var emptyReports = 0
     private var stalls = 0
     private var reads = 0
+    private var looks = 0
     private var askedForItems = false
     private var toldToReport = false
     private var askedToSearch = false
@@ -128,7 +133,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         actionsAtRefusal = -1
         emptyReports = 0
         stalls = 0
-        if (!continues) reads = 0
+        if (!continues) { reads = 0; looks = 0 }
         askedForItems = false
         toldToReport = false
         askedToSearch = false
@@ -168,6 +173,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
             history.addLast(tool + if (what.isEmpty()) "" else "(${what.take(60)})")
         }
         if (tool in LOOKING_TOOLS && tool != "report_result" && tool != "update_plan") looked = true
+        if (tool == "see_screen" || tool == "zoom") looks++
         if (tool !in TOUCHING_TOOLS) return
         actions++
         objectionOpen = false
@@ -262,7 +268,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         if (closed || actions + reads == 0) return accept()
         if (!completed) {
             if (declined) return accept()
-            if (actions == actionsAtRefusal && emptyReports++ < MAX_EMPTY_REPORTS) {
+            if (!atLogin && actions == actionsAtRefusal && emptyReports++ < MAX_EMPTY_REPORTS) {
                 return Reply.NotYet("You reported again without trying anything. First do something on the phone that you have not done in this task yet, then report.")
             }
             if (otherWays++ >= (if (atLogin) 1 else MAX_OTHER_WAYS)) return accept()
@@ -311,16 +317,16 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     @Synchronized
     fun recounted(claim: String = "", agreed: Pair<Double, String>? = null) {
         recounts++
-        countedAt = actions + reads
+        countedAt = actions + reads + looks
         lastClaim = AnswerChecker.numbersIn(claim)
-        agreedCount = agreed
+        agreedCount = agreed ?: agreedCount
         claimDoubted = false
     }
 
-    /** After the last recount nobody counts again, but what is known by then stays known. Objects once. */
+    /** What two counts have agreed on stays known, also when nobody can or may count again. Objects once. */
     @Synchronized
     fun contradictsCount(claim: String): String? {
-        if (closed || recounts < MAX_RECOUNTS || claimDoubted) return null
+        if (closed || recounts == 0 || claimDoubted) return null
         val said = AnswerChecker.numbersIn(claim)
         if (said.isEmpty()) return null
         agreedCount?.let { (value, how) ->
@@ -328,7 +334,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
             claimDoubted = true
             return "Two counts agreed on ${AnswerChecker.plain(value)}: $how. You now say something else. Work it out once more, item by item, in working, and report the right number."
         }
-        if (said != lastClaim || actions + reads != countedAt) return null
+        if (recounts < MAX_RECOUNTS || said != lastClaim || actions + reads + looks != countedAt) return null
         claimDoubted = true
         return "You reported the same number again without looking at anything. First look at what was missing (open the entries, scroll on), then work it out again and report it."
     }
@@ -357,7 +363,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     @Synchronized
     fun overrule(missing: String, afterReport: Boolean = false): String? {
         val same = missing.trim().equals(lastMissing, ignoreCase = true)
-        if (same || (if (afterReport) openedAgain >= 1 else overruled >= MAX_OVERRULES)) return null
+        if (same || openedAgain >= 1 || overruled >= MAX_OVERRULES) return null
         if (afterReport) openedAgain++ else overruled++
         reopened = true
         looked = false
@@ -367,7 +373,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         return "Not finished yet. The user asked: \"$request\". On the screen this is still missing: \"$missing\". " +
             "First only look: it may be there already, then report again at once. Otherwise do only what is missing, then call report_result. " +
             "Never undo, repeat or send again anything that has been done." +
-            history.filter { it.substringBefore('(') in LASTING_TOOLS && !it.contains("failed") && !it.contains("not saved yet") }
+            history.filter { it.substringBefore('(') in LASTING_TOOLS && listOf("failed", "not saved yet", "not sent yet").none(it::contains) }
                 .let { if (it.isEmpty()) "" else " Already done, whatever this screen shows: ${it.takeLast(6).joinToString("; ")}." }
     }
 
@@ -432,7 +438,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         private const val MAX_EMPTY_REPORTS = 2
         private const val MAX_STALLS = 2
         private const val MAX_REFUSALS = 2
-        private val cannedRefusal = Regex("\\b(?:just|only) an? (?:large )?language model\\b|\\bas an? (?:ai )?language model\\b|مجرد نموذج لغوي|qu'un modèle de langage", RegexOption.IGNORE_CASE)
+        private val cannedRefusal = Regex("\\bI(?:['’]m| am)\\b[^.]{0,20}\\blanguage model\\b|(?:^|[.!?]\\s+)as an? (?:ai |large )*language model,? I\\b|(?:أنا|انا|لأنني|بصفتي)[^.]{0,20}نموذج\\S* لغوي|je (?:ne )?suis[^.]{0,20}modèle de langage", RegexOption.IGNORE_CASE)
 
         /** What these did stays done, although the next screen rarely shows it. */
         private val LASTING_TOOLS = setOf("send_sms", "whatsapp_send", "reply_notification", "calendar_add")

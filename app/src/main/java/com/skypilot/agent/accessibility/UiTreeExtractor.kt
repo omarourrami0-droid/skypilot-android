@@ -204,6 +204,7 @@ data class ScreenSnapshot(
 object UiTreeExtractor {
 
     private const val MAX_ELEMENTS = 128
+    private const val MIN_SEEN_PX = 14
     private const val OWN_PACKAGE = "com.skypilot.agent"
 
     private val arabicDiacriticsRegex = Regex("[\\u064B-\\u065F\\u0670\\u0640]")
@@ -369,15 +370,13 @@ object UiTreeExtractor {
         val scored = ArrayList<Pair<Int, UiElement>>()
         val seenKeys = HashSet<String>()
 
-        fun walk(node: AccessibilityNodeInfo, depth: Int, inList: Boolean) {
+        fun walk(node: AccessibilityNodeInfo, depth: Int, inList: Boolean, frame: Rect) {
             if (depth > 40 || scored.size >= 64) return
             if (!node.isVisibleToUser) return
 
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-            val inScreen = rect.width() > 4 && rect.height() > 4 &&
-                rect.right > 0 && rect.bottom > 0 &&
-                rect.left < w && rect.top < h
+            val whole = Rect().also { node.getBoundsInScreen(it) }
+            val rect = visiblePart(whole, frame)
+            val inScreen = rect.width() > 4 && rect.height() > 4
 
             if (inScreen) {
                 val text = node.text?.toString()?.trim().orEmpty()
@@ -436,7 +435,8 @@ object UiTreeExtractor {
                             disabled = clickable && !node.isEnabled
                         )
                         el.node = node
-                        el.matchScore = if (named > 0) named else bestScore
+                        // What somebody has typed into a search field is not one of its results.
+                        el.matchScore = (if (named > 0) named else bestScore) + minOf(interactBonus, 0)
                         el.inList = inList
                         scored.add((bestScore + areaBonus + interactBonus) to el)
                     }
@@ -446,17 +446,35 @@ object UiTreeExtractor {
             val count = node.childCount
             for (i in 0 until count) {
                 val child = try { node.getChild(i) } catch (_: Throwable) { null } ?: continue
-                walk(child, depth + 1, inList || node.isScrollable)
+                walk(child, depth + 1, inList || node.isScrollable, frameInside(node, whole, frame))
             }
         }
 
-        roots.forEach { walk(it, 0, false) }
+        roots.forEach { walk(it, 0, false, Rect(0, 0, w, h)) }
         return scored
             .sortedWith(
                 compareByDescending<Pair<Int, UiElement>> { it.first }
                     .thenBy { it.second.boundsPx.width().toLong() * it.second.boundsPx.height().toLong() }
             )
             .mapIndexed { idx, (_, el) -> el.copy(id = idx + 1).also { it.node = el.node; it.matchScore = el.matchScore; it.inList = el.inList } }
+    }
+
+    /**
+     * The part of [whole] that can be seen in [frame], empty when that is only an edge. A web page names everything below the fold, too: a shop's
+     * "Delete" far down in the cart was touched where the bar at the bottom lies, and then counted as pressed.
+     */
+    private fun visiblePart(whole: Rect, frame: Rect): Rect {
+        val part = Rect(whole)
+        if (!part.intersect(frame)) return Rect()
+        val cut = part.width() < whole.width() || part.height() < whole.height()
+        return if (cut && (part.height() < MIN_SEEN_PX || part.width() < MIN_SEEN_PX)) Rect() else part
+    }
+
+    /** What is drawn in a list or a web page ends at its edges. A frame of no size says nothing, some apps report that by mistake. */
+    private fun frameInside(node: AccessibilityNodeInfo, whole: Rect, frame: Rect): Rect {
+        if (!node.isScrollable && node.className != "android.webkit.WebView") return frame
+        val inner = Rect(whole)
+        return if (inner.intersect(frame) && inner.width() > MIN_SEEN_PX && inner.height() > MIN_SEEN_PX) inner else frame
     }
 
     /** Often the button carries the words and a picture inside it, which nobody can press, carries the state. */
@@ -584,7 +602,7 @@ object UiTreeExtractor {
 
         val rawNodes = ArrayList<UiElement>(MAX_ELEMENTS * 2)
         for (root in roots) {
-            traverse(root, w, h, rawNodes, sensitiveRects, seenBounds, depth = 0)
+            traverse(root, w, h, rawNodes, sensitiveRects, seenBounds, depth = 0, frame = Rect(0, 0, w, h))
         }
 
         // Balanced zone-preserving selection so bottom buttons (Send / Nav Bar / FAB) NEVER get truncated!
@@ -725,17 +743,16 @@ object UiTreeExtractor {
         out: MutableList<UiElement>,
         sensitiveOut: MutableList<Rect>,
         seen: MutableSet<String>,
-        depth: Int
+        depth: Int,
+        frame: Rect
     ): Boolean {
         if (depth > 34 || out.size >= MAX_ELEMENTS * 3) return false
         if (!node.isVisibleToUser) return false
         var place = -1
 
-        val rect = Rect()
-        node.getBoundsInScreen(rect)
-        val inScreen = rect.width() > 4 && rect.height() > 4 &&
-            rect.right > 0 && rect.bottom > 0 &&
-            rect.left < screenW && rect.top < screenH
+        val whole = Rect().also { node.getBoundsInScreen(it) }
+        val rect = visiblePart(whole, frame)
+        val inScreen = rect.width() > 4 && rect.height() > 4
 
         // A placeholder is not content: shown as text it was repeated in front of what the user wanted to write.
         val placeholder = node.isEditable && (node.isShowingHintText || TypedText.looksLikePlaceholder(node.text?.toString().orEmpty()))
@@ -752,8 +769,9 @@ object UiTreeExtractor {
         val scrollable = node.isScrollable
         val isSensitiveField = isSensitiveNode(node)
 
-        if (inScreen && isSensitiveField) {
-            sensitiveOut.add(Rect(rect))
+        // Blacked out as a whole, also when only an edge of it can be seen.
+        if (isSensitiveField && whole.width() > 4 && whole.height() > 4 && Rect.intersects(whole, Rect(0, 0, screenW, screenH))) {
+            sensitiveOut.add(Rect(whole))
         }
 
         val hasSemanticContent = text.isNotEmpty() || desc.isNotEmpty() || hint.isNotEmpty()
@@ -803,10 +821,11 @@ object UiTreeExtractor {
         }
 
         var chosenInside = false
+        val inner = frameInside(node, whole, frame)
         val count = node.childCount
         for (i in 0 until count) {
             val child = try { node.getChild(i) } catch (_: Throwable) { null } ?: continue
-            if (traverse(child, screenW, screenH, out, sensitiveOut, seen, depth + 1)) chosenInside = true
+            if (traverse(child, screenW, screenH, out, sensitiveOut, seen, depth + 1, inner)) chosenInside = true
         }
         if (chosenInside && clickable && place >= 0) out[place] = out[place].copy(selected = true)
         return !clickable && (chosenInside || node.isSelected)

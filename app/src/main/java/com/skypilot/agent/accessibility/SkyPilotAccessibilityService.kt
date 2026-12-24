@@ -355,20 +355,31 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         return snap
     }
 
-    /** The screen as it is now: the last snapshot, if nothing has moved since it was taken. */
-    fun liveSnapshot(): ScreenSnapshot = lastSnapshot?.takeIf { lastScreenChangeAtMs < lastSnapshotAtMs } ?: extractSnapshot()
+    /** The screen as it is now. The last snapshot only counts while it is a moment old: not every change is announced, a closed menu for one. */
+    fun liveSnapshot(): ScreenSnapshot =
+        lastSnapshot?.takeIf { lastScreenChangeAtMs < lastSnapshotAtMs && System.currentTimeMillis() - lastSnapshotAtMs < FRESH_MS } ?: extractSnapshot()
+
+    /** [worthMs]: how long waiting may still help. [loading]: it is certain that something is to come. */
+    class Empty(val worthMs: Long, val loading: Boolean)
+
+    /** Apps that never name anything they draw, like games. Waiting for their words is a waste of time. */
+    private val wordless = Collections.synchronizedSet(HashSet<String>())
+
+    fun rememberWordless() {
+        if (trueForegroundPackage.isNotEmpty()) wordless.add(trueForegroundPackage)
+    }
 
     /**
      * How long it is worth waiting for the app in front to draw its contents, or null when they are there. A browser shows its own bar
      * at once and the page seconds later; a model that was handed the white page in between opened the address again and again.
      */
-    fun emptyForNow(): Long? {
+    fun emptyForNow(): Empty? {
         val root = try {
             windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && !it.isInPictureInPictureMode }.maxByOrNull { it.layer }?.root
         } catch (_: Throwable) {
             null
         } ?: return null
-        if (root.packageName == packageName) return null
+        if (root.packageName == packageName || root.packageName?.toString() in wordless) return null
         val height = getScreenDimensions().second
         val rect = Rect()
         var page = false
@@ -390,8 +401,9 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         }
         walk(root, 0, false)
         return when {
-            page -> if (pageWords > 0) null else PAGE_WAIT_MS
-            names == 0 || spinner && names <= 2 -> APP_WAIT_MS
+            page -> if (pageWords > 0) null else Empty(PAGE_WAIT_MS, loading = true)
+            spinner && names <= 2 -> Empty(APP_WAIT_MS, loading = true)
+            names == 0 -> Empty(BLANK_WAIT_MS, loading = false)
             else -> null
         }
     }
@@ -1486,6 +1498,8 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         private const val WINDOW_SLIDE_MS = 450L
         private const val PAGE_WAIT_MS = 6_000L
         private const val APP_WAIT_MS = 2_000L
+        private const val BLANK_WAIT_MS = 2_000L
+        private const val FRESH_MS = 400L
         private const val MIN_FREE_STRIP_DP = 20f
 
         @Volatile

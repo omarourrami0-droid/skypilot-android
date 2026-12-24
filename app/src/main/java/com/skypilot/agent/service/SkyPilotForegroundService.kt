@@ -352,9 +352,11 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
                 TestTrace.said(if (completed) "RESULT" else "BLOCKED", text)
                 val canJudge = screen != null && canJudge()
                 // A wrong number must not even be said, so this check comes first; the one of the final screen runs while the result is spoken.
-                val recount = if (completed && blocker == null && canJudge() && taskDriver.mayRecount()) {
+                val countable = completed && blocker == null
+                val counting = countable && canJudge() && taskDriver.mayRecount()
+                val objection = if (!counting) null else
                     answerChecker.objection(taskDriver.forJudge, text, toolExecutor.seenScreens.all(), first = taskDriver.isFirstCount())?.also { taskDriver.recounted(text, it.agreed) }?.text
-                } else if (completed && blocker == null) taskDriver.contradictsCount(text) else null
+                val recount = objection ?: if (countable && !(counting && answerChecker.confirmed)) taskDriver.contradictsCount(text) else null
                 if (recount != null) recount else when (val reply = taskDriver.onReport(completed, blocker, hasJudge = canJudge || screen == null, nothingFound = toolExecutor.lastNothingFound, items = toolExecutor.lastItems, atLogin = toolExecutor.lastAtLogin)) {
                     is TaskDriver.Reply.NotYet -> {
                         Log.i(TAG, "Report completed=$completed not accepted yet")
@@ -1388,7 +1390,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
     private suspend fun secondOpinion(claim: String, screen: ByteArray): String? {
         val verdict = resultJudge.judge(taskDriver.forJudge, claim, screen, taskDriver.allSteps.takeLast(2_400))
         Log.i(TAG, "Second opinion: ${verdict.short()}")
-        if (verdict == null || verdict.done || verdict.missing.isBlank()) return null
+        if (verdict == null || verdict.done || verdict.missing.isBlank() || verdict.onlyUnseen && taskDriver.claimedDone) return null
         val instruction = taskDriver.overrule(verdict.missing)
         if (instruction == null) reportedResult = false to verdict.missing
         return instruction
@@ -1433,7 +1435,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             val screen = if (canJudge()) toolExecutor.captureCurrentFrameForStream().first else null
             if (halted.get() || toolJobs.isNotEmpty()) return@launch
             if (!taskDriver.unfinished) return@launch endTurn()
-            val missing = if (screen != null) secondOpinion(claim, screen) else null
+            val missing = if (screen != null && !taskDriver.wasReopened) secondOpinion(claim, screen) else null
             if (missing != null) return@launch sendBackToWork(missing)
             taskDriver.finish()
             endTurn()
@@ -1483,8 +1485,10 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         "tap_text" -> request.arguments.optString("text")
         "tap_sequence" -> request.arguments.optString("steps")
         "type_text" -> if (request.arguments.optBoolean("submit")) "and submitted" else ""
-        "send_sms", "whatsapp_send" -> "to " + request.arguments.optString("recipient").ifEmpty { request.arguments.optString("number") }
-        "calendar_add" -> request.arguments.optString("title").take(24) + " " + result.optString("saved_as").ifEmpty { "in the editor, not saved yet" }
+        "send_sms", "whatsapp_send" -> "to " + request.arguments.optString("recipient").ifEmpty { request.arguments.optString("number") }.take(24) +
+            if (result.optBoolean("verified")) "" else ", only written, not sent yet"
+        "calendar_add" -> request.arguments.optString("title").take(24) + " " +
+            result.optString("saved_as").ifEmpty { if (result.optBoolean("already_done")) "saved before" else "in the editor, not saved yet" }
         else -> result.optString("touched").ifEmpty {
             listOf("expected_label", "label", "query", "until_text", "direction", "page", "name", "url").firstNotNullOfOrNull { key -> request.arguments.optString(key).takeIf { it.isNotBlank() } }.orEmpty()
         }

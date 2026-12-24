@@ -5,8 +5,10 @@ import com.skypilot.agent.accessibility.LiveTarget
 import com.skypilot.agent.accessibility.UiElement
 import com.skypilot.agent.config.TrustLevel
 import com.skypilot.agent.control.DocumentAnalyzer
+import com.skypilot.agent.control.LoopDetector
 import com.skypilot.agent.control.PhoneToolExecutor
 import com.skypilot.agent.control.SafetyGuard
+import com.skypilot.agent.live.AnswerChecker
 import com.skypilot.agent.live.ResultJudge
 import com.skypilot.agent.live.TaskDriver
 import com.skypilot.agent.live.TaskDriver.Reply
@@ -82,6 +84,13 @@ class SecondRoundTest {
         assertTrue(order.first().clickable)
         assertNull("the fifth of four does not exist", order.getOrNull(4))
         assertTrue(LiveTarget.inReadingOrder(emptyList()).isEmpty())
+        val heading = el(1, "Sign in", y = 200, clickable = false, inList = true)
+        val button = el(2, "Sign in", y = 600, inList = true)
+        val both = LiveTarget.inReadingOrder(listOf(button, heading))
+        assertEquals(listOf(200, 600), both.map { it.normCenterY })
+        assertSame("0 is often only filled in for 'the one'", button, LiveTarget.number(0, both))
+        assertSame(button, LiveTarget.number(1, both))
+        assertNull(LiveTarget.number(2, both))
     }
 
     @Test
@@ -104,6 +113,8 @@ class SecondRoundTest {
         d.onAction("tap", true)
         assertEquals(Reply.Accepted, d.onReport(true, hasJudge = true))
         assertNull(d.overrule("something else", afterReport = true))
+        assertNull("nor when it then stops without a report", d.overrule("something else again"))
+        assertTrue(d.wasReopened)
         val stopped = driver("Unfollow the others").apply { onAction("tap", true) }
         assertNotNull(stopped.overrule("two are left"))
         assertNotNull(stopped.overrule("one is left"))
@@ -115,11 +126,12 @@ class SecondRoundTest {
         val d = driver("Text Ben and add the meeting").apply {
             onAction("send_sms", true, "to Ben")
             onAction("calendar_add", true, "Meeting in the editor, not saved yet")
+            onAction("whatsapp_send", true, "to Carl, only written, not sent yet")
             onAction("tap", true, "Save")
         }
         val said = d.overrule("the calendar shows December", afterReport = true)!!
         assertTrue(said, said.contains("Already done, whatever this screen shows: send_sms(to Ben)"))
-        assertFalse(said.contains("Meeting"))
+        assertFalse(said.contains("Meeting") || said.contains("Carl"))
     }
 
     @Test
@@ -127,8 +139,7 @@ class SecondRoundTest {
         val d = driver("Export the list of accounts I follow").apply { onAction("open_url", true) }
         val first = d.onReport(false, atLogin = true)
         assertTrue((first as Reply.NotYet).instruction.contains("inside the app itself"))
-        d.onAction("open_app", true)
-        assertEquals(Reply.Accepted, d.onReport(false, atLogin = true))
+        assertEquals("nothing has to be touched on a login page to say so again", Reply.Accepted, d.onReport(false, atLogin = true))
         val elsewhere = driver("Export the list of accounts I follow").apply { onAction("open_url", true) }
         assertTrue(elsewhere.onReport(false) is Reply.NotYet)
         elsewhere.onAction("tap", true)
@@ -139,10 +150,10 @@ class SecondRoundTest {
     fun `a number two counts agreed on stays known after the last recount`() {
         val d = driver("How much is the total of the cart?").apply { onAction("tap", true) }
         d.recounted("16022", 13186.0 to "8999; 2888; 1299")
-        assertNull("it can still be counted again", d.contradictsCount("13156"))
-        d.onAction("scroll", true)
-        d.recounted("13156", 13186.0 to "8999; 2888; 1299")
         assertNull(d.contradictsCount("13186"))
+        d.onAction("scroll", true)
+        d.recounted("13156", null)
+        assertNull("an objection without a number does not wipe it out", d.contradictsCount("13186"))
         assertTrue(d.contradictsCount("13156")!!.contains("13186"))
         assertNull("said once, then the assistant decides", d.contradictsCount("13156"))
     }
@@ -154,6 +165,43 @@ class SecondRoundTest {
         assertNull(d.contradictsCount("5704"))
         val looked = driver("How much did I spend last month in total?").apply { onAction("tap", true); recounted("5704"); recounted("5704"); onAction("tap", true) }
         assertNull(looked.contradictsCount("5704"))
+        val zoomed = driver("How much did I spend last month in total?").apply { onAction("tap", true); recounted("5704"); recounted("5704"); onAction("zoom", false) }
+        assertNull("a closer look is a look", zoomed.contradictsCount("5704"))
+    }
+
+    @Test
+    fun `greetings and accounts are no counting questions`() {
+        listOf("السلام عليكم، لخص هذا الملف", "شكرا لكم", "كمل", "افتح حسابي", "Open my account").forEach { assertFalse(it, AnswerChecker.isAboutNumbers(it)) }
+        listOf("كم عدد الرسائل؟", "شحال من يوم", "احسب المجموع", "ما الفرق بين السعرين", "بكم هذا", "How many days?").forEach { assertTrue(it, AnswerChecker.isAboutNumbers(it)) }
+    }
+
+    @Test
+    fun `a switch pressed on and off again is stopped, a volume button is not`() {
+        val star = LoopDetector()
+        val verdicts = (0..3).map { star.recordAndEvaluate("tap_text", "text=Favorite", if (it % 2 == 0) 11 else 22, 30).status }
+        assertEquals(listOf(true, true, true, false), verdicts.map { it == LoopDetector.Status.OK })
+        val volume = LoopDetector()
+        assertTrue((0..5).all { volume.recordAndEvaluate("tap_text", "text=Louder", 100 + it, 30).status == LoopDetector.Status.OK })
+    }
+
+    @Test
+    fun `a veil over the screen is seen, a dialog on it is not mistaken for one`() {
+        val before = IntArray(1000) { 200 }
+        assertTrue(PhoneToolExecutor.onlyDarker(before, IntArray(1000) { 110 }))
+        assertFalse("the dialog is there", PhoneToolExecutor.onlyDarker(before, IntArray(1000) { if (it in 300..600) 240 else 110 }))
+        assertFalse(PhoneToolExecutor.onlyDarker(before, before))
+        assertFalse("a black screen has nothing to darken", PhoneToolExecutor.onlyDarker(IntArray(1000), IntArray(1000)))
+    }
+
+    @Test
+    fun `a row with a running clock is still the same row, the next invoice is not`() {
+        val download = el(1, "Film, 45 %", y = 300, viewId = "row")
+        assertNotNull(LiveTarget.pick(listOf(download), listOf(el(1, "Film, 46 %", y = 300, viewId = "row")), download))
+        val invoice = el(1, "Invoice 2", y = 300, viewId = "row")
+        assertNull(LiveTarget.pick(listOf(invoice), listOf(el(1, "Invoice 3", y = 300, viewId = "row")), invoice))
+        val dear = el(1, "Shirt 13.50", y = 300, viewId = "row")
+        val cheap = el(2, "Shirt 12.50", y = 400, viewId = "row")
+        assertNull("two rows of the same kind", LiveTarget.pick(listOf(dear, cheap), listOf(el(1, "Shirt 12.50", y = 300, viewId = "row")), dear))
     }
 
     @Test
@@ -170,6 +218,8 @@ class SecondRoundTest {
         val d = driver("Send the title and the abstract to Kevin").apply { onAction("tap", true) }
         val next = d.onIdle("I'm just a language model and can't help with that.")
         assertTrue((next as TaskDriver.Next.GoOn).message.contains("in parts"))
+        val about = driver("Open the article about ChatGPT and tell me what it says").apply { onAction("tap", true) }
+        assertEquals(TaskDriver.Next.CheckScreen, about.onIdle("It describes ChatGPT as a language model that predicts the next word."))
     }
 
     @Test
@@ -221,12 +271,12 @@ class SecondRoundTest {
     fun `placing an order is asked for in every language, looking at orders is not`() {
         fun asks(label: String) = SafetyGuard.evaluateTapTarget(label, "", "com.example.shop", TrustLevel.INTERACTIVE).decision == SafetyGuard.DecisionType.REQUIRE_CONFIRMATION
         listOf("Place order", "Place your order", "Confirm order", "Passer la commande", "Realizar pedido", "Jetzt kaufen", "تأكيد الطلب", "提交订单", "立即购买").forEach { assertTrue(it, asks(it)) }
-        listOf("My orders", "Order history", "Mes commandes", "طلباتي", "我的订单", "Sort order").forEach { assertFalse(it, asks(it)) }
+        listOf("My orders", "Order history", "Mes commandes", "طلباتي", "我的订单", "Sort order", "اطلب الانضمام").forEach { assertFalse(it, asks(it)) }
     }
 
     @Test
     fun `the rules name accounts, replies and units`() {
         val rules = ToolDefinitions.buildSystemInstruction("", false)
-        listOf("SEVERAL ACCOUNTS IN ONE APP", "REPLY means", "Fahrenheit", "still has an order button").forEach { assertTrue(it, rules.contains(it)) }
+        listOf("SEVERAL ACCOUNTS IN ONE APP", "REPLY means", "would charge a saved card").forEach { assertTrue(it, rules.contains(it)) }
     }
 }

@@ -55,8 +55,14 @@ class AnswerChecker(private val apiKey: () -> String) {
     /** What the assistant has to do before its answer counts, and the number two counters agreed on, if there is one. */
     data class Objection(val text: String, val agreed: Pair<Double, String>?)
 
+    /** Whether somebody counted the same number as the assistant at the last check. */
+    @Volatile
+    var confirmed = false
+        private set
+
     /** Null: no objection. */
     suspend fun objection(question: String, claim: String, screens: List<Pair<String, ByteArray?>>, first: Boolean = true): Objection? = withContext(Dispatchers.IO) {
+        confirmed = false
         if (screens.isEmpty() || numbersIn(claim).isEmpty()) return@withContext null
         val startedAt = System.currentTimeMillis()
         val findings = ArrayList<Finding>()
@@ -74,6 +80,7 @@ class AnswerChecker(private val apiKey: () -> String) {
             }
             asking.forEach { it.cancel() }
         }
+        confirmed = split(claim, findings).first.isNotEmpty()
         decide(claim, findings, first)?.let { text -> Objection(text, agreed(split(claim, findings).second)?.let { it.value!! to it.how }) }.also {
             Log.i(TAG, "Answer check: ${findings.size} opinions ${findings.map { f -> f.value }} objection=${it != null} in ${System.currentTimeMillis() - startedAt}ms")
         }
@@ -113,7 +120,7 @@ class AnswerChecker(private val apiKey: () -> String) {
 
         private val asksForNumber = Regex(
             "\\bhow (many|much|long|old|far)\\b|\\b(count|calculate|compute|total|sum|average|difference|number of)\\b|\\b(combien|calcule|total|nombre|somme)\\b|" +
-                "\\b(cu[aá]nt[oa]s?|suma|calcula)\\b|\\b(wie ?viele?|summe|berechne)\\b|كم|شحال|عدد|مجموع|احسب|حساب|فرق|多少|几个|几天|总共|计算|总价",
+                "\\b(cu[aá]nt[oa]s?|suma|calcula)\\b|\\b(wie ?viele?|summe|berechne)\\b|(?<!\\p{L})[وفب]?كم(?!\\p{L})|شحال|عدد|مجموع|احسب|فرق|多少|几个|几天|总共|计算|总价",
             RegexOption.IGNORE_CASE
         )
 
