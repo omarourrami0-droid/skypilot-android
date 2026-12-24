@@ -45,6 +45,7 @@ import com.skypilot.agent.control.TapSequence
 import com.skypilot.agent.i18n.AppStrings
 import com.skypilot.agent.i18n.AutomationStrings
 import com.skypilot.agent.i18n.DeckCopy
+import com.skypilot.agent.live.Advisor
 import com.skypilot.agent.live.AgentPhase
 import com.skypilot.agent.live.AgentStateStore
 import com.skypilot.agent.live.AnswerChecker
@@ -77,6 +78,8 @@ import com.skypilot.agent.storage.MissionHistoryStore
 import com.skypilot.agent.widget.SkyPilotWidgetProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -168,6 +171,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
     /** Outlives the session, so that the last seconds of a film are written after the user pressed stop. */
     private val filmScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val resultJudge = ResultJudge { prefs.apiKeyFor(AiProvider.GEMINI) }
+    private val advisor = Advisor { prefs.apiKeyFor(AiProvider.GEMINI) }
     private val answerChecker = AnswerChecker { prefs.apiKeyFor(AiProvider.GEMINI) }
     private var nudgeJob: Job? = null
 
@@ -806,6 +810,8 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
     /** A new command from the owner: lifts a previous "stop" and forgets the repeat counters of the last task. */
     private fun beginNewMission(prompt: String) {
         halted.set(false)
+        advice = null
+        plannedFor = ""
         toolExecutor.resetLoopGuard()
         // More words during an unfinished task ("continue") belong to it, so its steps and result stay one mission.
         val continues = taskDriver.onRequest(prompt)
@@ -1287,6 +1293,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         AgentStateStore.appendLog(LogEntry.Role.TOOL, label, request.name)
         syncHud()
 
+        planAhead()
         launchToolJob {
             val finished = try {
                 toolMutex.withLock { if (halted.get()) null else toolExecutor.execute(request) }
@@ -1298,6 +1305,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             taskDriver.onAction(request.name, outcome.resultJson.optBoolean("screen_changed", outcome.resultJson.optBoolean("ok")), aimOf(request))
             if (outcome.resultJson.optBoolean("confirmation_cancelled")) taskDriver.onDeclined()
             knownWays.onStep(request.name, request.arguments, outcome.resultJson.optBoolean("ok", !outcome.isError), outcome.resultJson.optBoolean("screen_changed"))
+            advise(outcome)
             taskDriver.budgetHint()?.let { outcome.resultJson.put("budget", it) } ?: taskDriver.reminder()?.let { outcome.resultJson.put("the_task", it) }
             val answers = toolResults.finished(outcome)
             run {
@@ -1411,6 +1419,44 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             endTurn()
         }
     }
+
+    /** Advice on its way: the plan of a new task, or a look from outside at a long one. Handed over with the next result. */
+    @Volatile
+    private var advice: Pair<String, Deferred<String?>>? = null
+
+    @Volatile
+    private var plannedFor = ""
+
+    /** The work starts at once; the plan arrives while the first steps are being done. */
+    private fun planAhead() {
+        val request = taskDriver.title
+        if (plannedFor == request || !canJudge() || !Advisor.worthPlanning(request)) return
+        plannedFor = request
+        val today = java.time.LocalDate.now().let { "$it (${it.dayOfWeek.name.lowercase()})" }
+        advice = "plan_for_this_task" to serviceScope.async { advisor.plan(request, today) }
+    }
+
+    private suspend fun advise(outcome: ToolCallOutcome) {
+        val result = outcome.resultJson
+        advice?.takeIf { it.second.isCompleted }?.let { (key, words) ->
+            advice = null
+            words.await()?.let { result.put(key, it) }
+        }
+        if (!canJudge()) return
+        val stuck = when {
+            result.has("loop_status") -> "it keeps doing the same thing: ${result.optString("error").take(160)}"
+            result.optString("instruction").startsWith("Do not give up") -> "it wants to give up and says: ${reportedResult?.second.orEmpty().take(200)}"
+            else -> null
+        }
+        if (stuck != null) {
+            if (taskDriver.mayAskAdvice()) askAdvisor(stuck)?.let { result.put("advice", it) }
+        } else if (taskDriver.isCheckUp() && advice == null && taskDriver.mayAskAdvice()) {
+            advice = "advice" to serviceScope.async { askAdvisor("nothing certain; check whether it is on the right way and what is still missing") }
+        }
+    }
+
+    private suspend fun askAdvisor(problem: String): String? =
+        advisor.unstick(taskDriver.forJudge, problem, taskDriver.allSteps, toolExecutor.taskNotes, toolExecutor.recentPictures())
 
     /** What a touch was aimed at, for the judge: "tap_text(Follow)" tells more than "tap_text". Typed words stay out of it. */
     private fun aimOf(request: ToolCallRequest): String = listOf("expected_label", "label", "query", "direction", "page", "name").firstNotNullOfOrNull { key ->

@@ -5,6 +5,7 @@ import com.skypilot.agent.control.FileContents
 import com.skypilot.agent.control.LocalTime
 import com.skypilot.agent.control.PageText
 import com.skypilot.agent.control.SafetyGuard
+import com.skypilot.agent.live.Advisor
 import com.skypilot.agent.live.TaskDriver
 import com.skypilot.agent.live.TaskDriver.Reply
 import com.skypilot.agent.live.ToolDefinitions
@@ -115,6 +116,19 @@ class LearnedFromLeadersTest {
         assertNotNull(d.afterSilence())
         assertNotNull(d.afterSilence())
         assertNull(d.afterSilence())
+    }
+
+    @Test
+    fun `the advisor is asked at set points and not without end`() {
+        val d = driver()
+        assertFalse(d.mayAskAdvice())
+        var checkUps = 0
+        repeat(40) { d.onAction("tap", true); if (d.isCheckUp()) checkUps++; assertFalse("once per point", d.isCheckUp()) }
+        assertEquals(3, checkUps)
+        assertEquals(5, (1..20).count { d.mayAskAdvice() })
+        assertTrue(Advisor.worthPlanning("Find Anna's last mail and send its attachment to Bob."))
+        assertFalse(Advisor.worthPlanning("Open the calculator"))
+        assertEquals("END: sent", Advisor.parse("""{"candidates":[{"content":{"parts":[{"thought":true,"text":"hm"},{"text":"**END**: sent\n"}]}}]}"""))
     }
 
     @Test

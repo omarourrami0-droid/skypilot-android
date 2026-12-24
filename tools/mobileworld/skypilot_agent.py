@@ -127,6 +127,8 @@ class SkyPilotAgent(BaseAgent):
                 self.steps.put(m[1])
             elif "Tool report_result done" in line:  # not when it begins: the answer may be counted a second time first
                 self.reported = self.last = time.time()
+            elif m := re.search(r"Advice from .*|No advice from .*|Nothing from the model.*|No answer check by .*|No second opinion.*", line):
+                logger.info(f"SkyPilot: {m[0]}")
             elif m := re.search(r"Answer check: .*", line):
                 self.last = time.time()
                 logger.info(f"SkyPilot: {m[0]}")

@@ -133,6 +133,7 @@ class PhoneToolExecutor(
         seenScreens.clear()
         taskNotes = ""
         pickedFile = null
+        synchronized(lastPictures) { lastPictures.clear() }
         loopDetector.reset()
         lastDeliveredSnap = null
     }
@@ -144,6 +145,7 @@ class PhoneToolExecutor(
         seenScreens.clear()
         taskNotes = ""
         pickedFile = null
+        synchronized(lastPictures) { lastPictures.clear() }
         replans = 0
     }
 
@@ -348,6 +350,7 @@ class PhoneToolExecutor(
             }
         }
         remember(request.name, outcome)
+        outcome.inlineJpegBytes?.let { jpeg -> synchronized(lastPictures) { lastPictures.addLast(jpeg); while (lastPictures.size > 3) lastPictures.removeFirst() } }
         if (taskNotes.isNotEmpty() && request.name != "update_plan") outcome.resultJson.put("your_notes", taskNotes)
         val elapsedMs = System.currentTimeMillis() - startedAt
         val okFlag = outcome.resultJson.optBoolean("ok", !outcome.isError)
@@ -902,9 +905,15 @@ class PhoneToolExecutor(
         )
     }
 
+    private val lastPictures = ArrayDeque<ByteArray>()
+
+    /** The last screens the working model saw, for the advisor. */
+    fun recentPictures(): List<ByteArray> = synchronized(lastPictures) { lastPictures.toList() }
+
     /** What the model wrote down for later in this task. It comes back with every result, because older screens are forgotten. */
     @Volatile
-    private var taskNotes = ""
+    var taskNotes = ""
+        private set
 
     private fun handleUpdatePlan(req: ToolCallRequest): ToolCallOutcome {
         if (req.arguments.has("notes")) taskNotes = req.arguments.optString("notes").trim().take(900)

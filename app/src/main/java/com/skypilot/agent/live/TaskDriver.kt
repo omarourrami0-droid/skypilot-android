@@ -40,6 +40,8 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     private var actionsAtRefusal = -1
     private var emptyReports = 0
     private var stalls = 0
+    private var advices = 0
+    private var checkedAt = -1
     private var recounts = 0
     private var overruled = 0
     private var lastMissing = ""
@@ -53,6 +55,10 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
 
     /** The last steps, for the judge and after a lost connection. */
     val lastSteps: String
+        @Synchronized get() = history.toList().takeLast(16).joinToString(", ")
+
+    /** Everything done in this task, for the advisor. */
+    val allSteps: String
         @Synchronized get() = history.joinToString(", ")
 
     /** When the current task was accepted as finished; 0 while it is open. */
@@ -101,6 +107,8 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         actionsAtRefusal = -1
         emptyReports = 0
         stalls = 0
+        advices = 0
+        checkedAt = -1
         recounts = 0
         overruled = 0
         lastMissing = ""
@@ -122,7 +130,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         actions++
         if (changedScreen) silentTurns = 0
         history.addLast("$tool${if (what.isEmpty()) "" else "(${what.take(40)})"}${if (changedScreen) "" else " (screen did not change)"}")
-        while (history.size > 14) history.removeFirst()
+        while (history.size > 45) history.removeFirst()
     }
 
     /** The owner said no, or did not answer. From now on nothing may push the model to try the same thing another way. */
@@ -178,6 +186,14 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     /** The user's words again, every few steps: in a long task they slip out of what the model still remembers. */
     @Synchronized
     fun reminder(): String? = request.takeIf { !closed && actions > 0 && actions % REMIND_EVERY == 0 }
+
+    /** Counts the times the advisor is asked, so that a hopeless task does not use up its daily allowance. */
+    @Synchronized
+    fun mayAskAdvice(): Boolean = !closed && !declined && actions > 0 && advices++ < MAX_ADVICES
+
+    /** A long task gets a look from outside at these points, whether it seems stuck or not. */
+    @Synchronized
+    fun isCheckUp(): Boolean = !closed && actions in CHECK_UPS && actions != checkedAt.also { checkedAt = actions }
 
     /** Told to the model once at half and once near the end of the budget, so that it finishes instead of being cut off. */
     @Synchronized
@@ -279,6 +295,8 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         private const val MAX_RECOUNTS = 2
         private const val MAX_EMPTY_REPORTS = 2
         private const val MAX_STALLS = 2
+        private const val MAX_ADVICES = 5
+        private val CHECK_UPS = setOf(14, 26, 38)
         private const val REMIND_EVERY = 8
         private const val MAX_OVERRULES = 2
         private const val MAX_SILENT_TURNS = 2

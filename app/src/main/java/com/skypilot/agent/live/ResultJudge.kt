@@ -76,6 +76,7 @@ class ResultJudge(private val apiKey: () -> String) {
     private fun body(name: String, request: String, claim: String, screen: ByteArray, steps: String): String {
         val prompt = "You check the work of a phone assistant. Judge only from the picture of the phone's screen after its last step.\n" +
             "The user asked: \"$request\"\nThe assistant claims: \"$claim\"\nIts last steps: $steps\n" +
+            "First list for yourself every part of the request ('all', numbers, names, exact words, who gets it) and check that the steps and the picture cover each one: one of several items is not all of them. " +
             "Judge the latest words only; earlier words merely explain them and their results may no longer be visible. " +
             "done=false only if the picture plainly shows that something asked for is missing or wrong: a text still unsent in an input field, " +
             "extra words in a message, the wrong person or item, results still loading, only a first page when the thing itself was asked for. " +
@@ -96,7 +97,7 @@ class ResultJudge(private val apiKey: () -> String) {
     }
 
     /** Model names are retired every few months, so ask which ones this key can use instead of hard-coding one. */
-    private fun newestFlash(): String? = get("models?pageSize=200")?.let { pickFlash(it) }
+    private fun newestFlash(): String? = get("models?pageSize=200")?.let { list -> BEST.takeIf { "\"models/$it\"" in list } ?: pickFlash(list) }
 
     private fun get(path: String) = call(Request.Builder().url(BASE + path))
 
@@ -108,6 +109,8 @@ class ResultJudge(private val apiKey: () -> String) {
                 val why = Regex("\"message\"\\s*:\\s*\"([^\"]{0,200})").find(r.body?.string().orEmpty())?.groupValues?.get(1)
                 Log.i(TAG, "No second opinion: HTTP ${r.code} ${SecretRedactor.redact(why.orEmpty())}")
                 if (r.code == 404) model = null
+                // Overloaded or used up for today: a Lite model is better than no second look.
+                if ((r.code == 503 || r.code == 429) && model == BEST) model = "gemini-3.5-flash-lite"
                 if (r.code == 400) quick = false
                 null
             }
@@ -117,6 +120,9 @@ class ResultJudge(private val apiKey: () -> String) {
         private const val TAG = "SkyPilotService"
         private const val BASE = "https://generativelanguage.googleapis.com/v1beta/"
         private const val TIMEOUT_MS = 12_000L
+
+        /** Answers in about 3 s and was right far more often than the Lite models on the screens of finished tasks. */
+        private const val BEST = "gemini-3-flash-preview"
         private val client by lazy { SecureHttpClient.buildRestClient() }
         private val flash = Regex("^models/(gemini-(\\d+(?:\\.\\d+)?)-flash(-lite)?)$")
 
