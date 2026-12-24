@@ -1,0 +1,19 @@
+name: Speed of the free models
+
+# Runs only for the owner, from the "model-speed" branch. Free models only, about 70 requests in all.
+on:
+  push:
+    branches: [ model-speed ]
+
+permissions:
+  contents: read
+
+jobs:
+  speed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/modelspeed/speed.py
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
