@@ -55,6 +55,10 @@ data class UiElement(
         else -> className.substringAfterLast('.')
     }
 
+    /** An icon drawn as a letter of a private font, or with no words at all: nothing but the picture tells what it does. */
+    fun isUnnamedIcon(): Boolean = clickable && !editable && viewId.isBlank() &&
+        (text + contentDesc + hint).codePoints().allMatch { Character.isWhitespace(it) || Character.getType(it) == Character.PRIVATE_USE.toInt() }
+
     fun semanticKey(): String = "${viewId.substringAfterLast('/')}|${primaryLabel().take(40)}|${normCenterX / 20},${normCenterY / 20}"
 
     /**
@@ -67,6 +71,7 @@ data class UiElement(
     fun toCompactJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("label", primaryLabel().take(80))
+        if (isUnnamedIcon()) put("unnamed_icon", true)
         put("x", normCenterX)
         put("y", normCenterY)
         if (clickable) put("clickable", true)
@@ -79,6 +84,7 @@ data class UiElement(
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("label", primaryLabel().take(90))
+        if (isUnnamedIcon()) put("unnamed_icon", true)
         if (text.isNotBlank() && text != primaryLabel()) put("text", text.take(90))
         if (contentDesc.isNotBlank() && contentDesc != primaryLabel()) put("desc", contentDesc.take(80))
         if (viewId.isNotBlank()) put("res", viewId.substringAfterLast('/').take(48))

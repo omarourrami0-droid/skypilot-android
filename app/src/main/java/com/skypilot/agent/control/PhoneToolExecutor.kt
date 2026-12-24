@@ -887,7 +887,12 @@ class PhoneToolExecutor(
                         inlineJpegBytes = freshJpeg,
                         resultJson = JSONObject()
                             .put("ok", false)
-                            .put("error", "Element id=$id is now '$driftedOriginalLabel' (expected '$expectedLabel') and '$expectedLabel' was not found on screen. Inspect the fresh screenshot and screen_now.")
+                            .put("error", if (numbered?.isUnnamedIcon() == true) {
+                                "Nothing was touched. Element id=$id is an icon without a name at x=${numbered.normCenterX}, y=${numbered.normCenterY}, so nobody can tell " +
+                                    "whether it is '$expectedLabel'. Look at the fresh screenshot: which icon is '$expectedLabel'? Then use tap(x, y) on exactly that one."
+                            } else {
+                                "Element id=$id is now '$driftedOriginalLabel' (expected '$expectedLabel') and '$expectedLabel' was not found on screen. Inspect the fresh screenshot and screen_now."
+                            })
                             .put("screenshot_attached", freshJpeg != null)
                             .put("screen_now", screenPayload(freshSnap, diff = false))
                     )

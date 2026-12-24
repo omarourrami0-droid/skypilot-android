@@ -223,6 +223,16 @@ class ReliabilityFixesTest {
     }
 
     @Test
+    fun `an icon without a name is marked, a calculator key is not`() {
+        fun icon(text: String, viewId: String = "") = field(1, text).copy(editable = false, viewId = viewId)
+        val clip = String(Character.toChars(0xF0066)) // Material Community Icons draw a paper clip with this private character
+        assertTrue(icon(clip).isUnnamedIcon())
+        assertTrue(icon("").isUnnamedIcon())
+        assertTrue(icon(clip).toCompactJson().getBoolean("unnamed_icon"))
+        listOf(icon("+"), icon("Send"), icon("😀"), icon("", viewId = "app:id/send"), icon("$clip Compose"), field(1, "")).forEach { assertFalse(it.isUnnamedIcon()) }
+    }
+
+    @Test
     fun `results of a batch are sent together and only the newest picture is kept`() {
         val batch = com.skypilot.agent.live.ToolResultBatch()
         fun done(id: String, picture: Boolean = true) = com.skypilot.agent.live.ToolCallOutcome(
