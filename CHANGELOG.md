@@ -14,6 +14,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Sliders** (font size, volume, filters) are moved to an exact value instead of being tapped at.
 - **Questions are worked out before they are answered,** and the second check looks at the working too.
 - **Counts and sums are counted twice.** With a Gemini key, other free Gemini models list the items from the screens the task has shown, without knowing SkyPilot's answer, and the phone itself does the arithmetic. SkyPilot looks again when two of them agree against it, or when something the answer depends on was never opened.
+- **A second head that thinks.** The live voice model answers in half a second and hardly thinks. With a Gemini key, a slower free model now writes a short plan for longer requests while the work already begins, and looks at the last screens when SkyPilot goes round in circles, wants to give up or has been at it for a while. It only advises; every touch still goes through the same checks.
+- **Files on the phone can be read** without opening an app: PDF, pictures, text, Word and ZIP archives, with the exact number of lines. SkyPilot picks the file in Android's own file picker and has no permission for any other.
+- **Whole pages in one step.** A long list, chat, cart or article is read from its beginning to its end, and scrolling can go on until a certain word or the last entry appears.
+- **Zoom** into a part of the screen for small print and icons.
+- **Notes for a task,** so that names, numbers and what is already done are not forgotten in a long one.
+- **"All" means all.** SkyPilot counts how many there are before it says that all are done, and "nothing found" gets a second look.
 
 ### Changed
 - **The model you choose is the one that works.** When its free daily limit is used up, SkyPilot says so, and when it is back, instead of continuing with Gemini 4 Live.
@@ -34,6 +40,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - An app that had just been closed was reported as already open and did not come up again.
 - A window that opens a second after the touch, such as the share sheet, was reported as "nothing changed".
 - SkyPilot asked for approval of shell commands on phones that cannot run them, and waited for the answer.
+- **SkyPilot pressed its own floating bar** when something below it was meant, and could open its own menu or press Stop. The bar now steps aside for certain, and only when it is in the way.
+- Text could be written into another field than the chosen one, for example a phone number behind the name.
+- Appointments could end up at the wrong hour or in the wrong year, because the model had to calculate timestamps. It now gives the time as people write it and is told which day was used.
+- After a check had opened a finished task again, finished work could be undone or a message sent a second time.
+- A date in the wrong year is stopped once before it is sent.
+- A model that fell silent in the middle of a task left it hanging.
+- "New post" asked for approval although it only opens an empty page. Publishing still asks.
+- Long texts were cut without a sign, and rows with the same words were read as one.
 - Icons without a name are now marked as such, so that the model looks at the picture instead of guessing: it had taken Send for Attach.
 - SkyPilot never tries out user names or passwords it was not given.
 - SkyPilot now knows the phone's date, and does not write next year's.

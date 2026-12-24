@@ -15,6 +15,8 @@ When you start an active live session (after accepting the in-app disclosure mod
 - **Voice audio / text commands** you speak or type during an active session.
 - **Redacted screen frames & UI snapshots** (password/OTP boxes masked; Privacy-Shielded apps excluded) while Vision is toggled ON.
 - **With a Gemini key, the final picture of a task** is also sent to a second Gemini model of the same provider, which checks whether the task is done.
+- **With a Gemini key, longer requests are also sent to other Gemini models of the same provider,** which plan the work and help when it is stuck. A plan gets only your words and today's date. Help gets your words, the steps done, SkyPilot's notes for the task and its last three pictures of the screen, with the same parts hidden as before.
+- **A file you ask SkyPilot to read** is picked in Android's file picker. Text, Word files and archives are read on the phone; the parts needed for the answer go to your chosen model. A PDF or a picture is sent to a Gemini model with your question.
 - **When you ask for a count or a sum,** the screens of that task (at most the last twelve, words and pictures, with the same parts hidden as before) are sent once or twice to up to three other Gemini models of the same provider, which work the answer out a second time. They are kept in memory only, until the next task.
 - **Optional encrypted memory notes** — included in the session prompt only if **Include Memory Notes in AI Context** is enabled (can be turned OFF in Settings).
 - **Ways that worked** — included in the session prompt under the same switch as memory notes.
