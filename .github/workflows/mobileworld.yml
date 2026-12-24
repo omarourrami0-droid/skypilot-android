@@ -26,7 +26,7 @@ jobs:
         include:
           - model: GEMINI_4_LIVE
             secret: GEMINI_API_KEY
-            tasks: CheckInvoiceTask1,CountFileLinesTask,SendInterviewInvitationTask,MastodonInviteTask
+            tasks: MattermostEmailTask,MattermostCreateChannelTask,CVEmailTask,MastodonFollowTask
           # Costs money. Put it back only after the owner has agreed to the sum in "budget" (dollars for the whole run):
           # - model: OPENAI_GPT_LIVE_1_2
           #   secret: OPENAI_API_KEY
@@ -64,7 +64,7 @@ jobs:
 
       - name: Start the phone
         run: |
-          cd ~/mw && uv run mw env run --count 1
+          cd ~/mw && uv run mw env run --count 1 --mount-src # the image's own copy lacks later fixes, such as the login of Mattermost
           for i in $(seq 1 60); do curl -sf http://localhost:6800/health && break; sleep 10; done; echo
           BOX=$(docker ps --format '{{.Names}}' | grep mobile_world | head -1); echo "BOX=$BOX" >> "$GITHUB_ENV"
           docker cp "$GITHUB_WORKSPACE/app/build/outputs/apk/debug/app-debug.apk" "$BOX":/tmp/skypilot.apk
