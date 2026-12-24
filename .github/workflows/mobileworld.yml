@@ -26,7 +26,13 @@ jobs:
         include:
           - model: GEMINI_4_LIVE
             secret: GEMINI_API_KEY
-            tasks: MattermostEmailTask,MattermostCreateChannelTask,CVEmailTask,MastodonFollowTask
+            part: "1/3"
+          - model: GEMINI_4_LIVE
+            secret: GEMINI_API_KEY
+            part: "2/3"
+          - model: GEMINI_4_LIVE
+            secret: GEMINI_API_KEY
+            part: "3/3"
           # Costs money. Put it back only after the owner has agreed to the sum in "budget" (dollars for the whole run):
           # - model: OPENAI_GPT_LIVE_1_2
           #   secret: OPENAI_API_KEY
