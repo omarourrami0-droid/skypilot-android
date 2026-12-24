@@ -37,6 +37,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     private var selfChecked = false
     private var blockers = 0
     private var otherWays = 0
+    private var recounts = 0
     private var overruled = 0
     private var lastMissing = ""
     private var nudges = 0
@@ -94,6 +95,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         selfChecked = false
         blockers = 0
         otherWays = 0
+        recounts = 0
         overruled = 0
         lastMissing = ""
         nudges = 0
@@ -190,6 +192,13 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         return accept()
     }
 
+    /** A question about numbers whose answer has not been sent back too often yet. */
+    @Synchronized
+    fun mayRecount(): Boolean = !closed && actions > 0 && recounts < MAX_RECOUNTS && AnswerChecker.isAboutNumbers(request)
+
+    @Synchronized
+    fun recounted() { recounts++ }
+
     private fun accept(): Reply {
         closed = true
         finishedAtMs = now()
@@ -243,6 +252,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     companion object {
         private const val MAX_OTHER_WAYS = 2
         private const val MAX_BLOCKERS = 2
+        private const val MAX_RECOUNTS = 2
         private const val MAX_OVERRULES = 2
         private const val MAX_SILENT_TURNS = 2
         private const val MAX_NUDGES = 8

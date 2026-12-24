@@ -13,6 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **GPT Live 1.2.** OpenAI's newest voice model listens and speaks, and GPT-6.2 Sol does the work on the phone behind it. It needs a paid OpenAI key.
 - **Sliders** (font size, volume, filters) are moved to an exact value instead of being tapped at.
 - **Questions are worked out before they are answered,** and the second check looks at the working too.
+- **Counts and sums are counted twice.** With a Gemini key, other free Gemini models list the items from the screens the task has shown, without knowing SkyPilot's answer, and the phone itself does the arithmetic. SkyPilot looks again when two of them agree against it, or when something the answer depends on was never opened.
 
 ### Changed
 - **The model you choose is the one that works.** When its free daily limit is used up, SkyPilot says so, and when it is back, instead of continuing with Gemini 4 Live.

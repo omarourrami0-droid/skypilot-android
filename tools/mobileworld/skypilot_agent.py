@@ -125,6 +125,8 @@ class SkyPilotAgent(BaseAgent):
                 self.reported = time.time() if m[1].startswith("report_result") else None
                 self.verdict = None
                 self.steps.put(m[1])
+            elif m := re.search(r"Approved without a person.*?: (\w+)", line):
+                logger.info(f"SkyPilot: approved without a person: {m[1]}")
             elif m := re.search(r"(?:Second opinion|Check afterwards): done=(\w+)", line):
                 self.verdict, self.last = m[1] == "true", time.time()
             elif m := re.search(r"Usage: in (\d+), cached (\d+), out (\d+)", line):

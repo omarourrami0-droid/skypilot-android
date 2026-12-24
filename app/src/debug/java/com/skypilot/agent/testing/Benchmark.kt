@@ -10,6 +10,7 @@ import com.skypilot.agent.config.OpenAiLiveSettings
 import com.skypilot.agent.config.SecurePrefs
 import com.skypilot.agent.config.ThinkingLevel
 import com.skypilot.agent.config.TrustLevel
+import com.skypilot.agent.control.PhoneToolExecutor
 import com.skypilot.agent.security.SecureHttpClient
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -26,7 +27,8 @@ import javax.net.ssl.X509TrustManager
 
 /**
  * Sets a freshly installed debug build up for tools/mobileworld. It does nothing on a real phone: a benchmark runs on an empty
- * emulator where nobody can press "yes", so SkyPilot gets the highest trust level the settings offer.
+ * emulator where nobody can press "yes", so SkyPilot gets the highest trust level the settings offer, and what it would still ask
+ * its owner is approved and written to the log. Results have to say so.
  */
 internal object Benchmark {
     private val onEmulator: Boolean
@@ -46,6 +48,7 @@ internal object Benchmark {
         prefs.setupDone = true
         prefs.privacyConsentVersion = SecurePrefs.CURRENT_PRIVACY_CONSENT_VERSION
         prefs.trustLevel = TrustLevel.FULL_AUTHORITY
+        PhoneToolExecutor.nobodyToAsk = true
         checkCertificatesAt(intent.getStringExtra("now")?.toLongOrNull() ?: System.currentTimeMillis(), intent.getIntExtra("proxy", 0))
         Log.i("SkyPilotTest", "Benchmark ready, key ${if (prefs.apiKeyFor(prefs.model.provider).isBlank()) "missing" else "set"}, model ${prefs.model.id}")
     }

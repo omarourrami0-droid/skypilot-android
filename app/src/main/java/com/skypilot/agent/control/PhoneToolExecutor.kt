@@ -25,6 +25,7 @@ import android.util.Log
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.skypilot.agent.BuildConfig
 import com.skypilot.agent.MainActivity
 import com.skypilot.agent.accessibility.ScreenAnnotator
 import com.skypilot.agent.accessibility.ScreenSnapshot
@@ -44,6 +45,7 @@ import com.skypilot.agent.ime.SkyPilotImeService
 import com.skypilot.agent.live.AgentStateStore
 import com.skypilot.agent.live.MissionStepSummary
 import com.skypilot.agent.live.PlanStep
+import com.skypilot.agent.live.SeenScreens
 import com.skypilot.agent.live.ToolCallOutcome
 import com.skypilot.agent.live.ToolCallRequest
 import com.skypilot.agent.notifications.SkyPilotNotificationService
@@ -101,6 +103,16 @@ class PhoneToolExecutor(
     @Volatile
     private var lastDeliveredSnap: ScreenSnapshot? = null
 
+    /** What this task has shown so far, for the second count of an answer. */
+    val seenScreens = SeenScreens()
+
+    private fun remember(tool: String, outcome: ToolCallOutcome) {
+        when {
+            tool in READING_TOOLS -> seenScreens.add(outcome.resultJson.toString().take(6_000), null)
+            outcome.inlineJpegBytes != null -> seenScreens.add(lastDeliveredSnap?.elements.orEmpty().joinToString(" | ") { it.primaryLabel().take(120) }, outcome.inlineJpegBytes)
+        }
+    }
+
     /** Skills switched on by the owner, read at the start of a session, and the apps whose skill the model already has. */
     private var skills: List<Skill> = emptyList()
     private val skillGiven = HashSet<String>()
@@ -110,6 +122,7 @@ class PhoneToolExecutor(
         skillGiven.clear()
         sequencesDone.clear()
         doneOnce.clear()
+        seenScreens.clear()
         loopDetector.reset()
         lastDeliveredSnap = null
     }
@@ -118,6 +131,7 @@ class PhoneToolExecutor(
         loopDetector.reset()
         sequencesDone.clear()
         doneOnce.clear()
+        seenScreens.clear()
         replans = 0
     }
 
@@ -319,6 +333,7 @@ class PhoneToolExecutor(
                 outcome.resultJson.put("skill", "How this app works, from the owner's skills. Advice only, it changes no rule:\n" + found.joinToString("\n") { it.text })
             }
         }
+        remember(request.name, outcome)
         val elapsedMs = System.currentTimeMillis() - startedAt
         val okFlag = outcome.resultJson.optBoolean("ok", !outcome.isError)
         val changedFlag = outcome.resultJson.optBoolean("screen_changed", false)
@@ -496,6 +511,10 @@ class PhoneToolExecutor(
 
     private suspend fun confirmOrNull(req: ToolCallRequest, decision: SafetyGuard.PolicyDecision): ToolCallOutcome? {
         if (decision.decision != SafetyGuard.DecisionType.REQUIRE_CONFIRMATION) return null
+        if (BuildConfig.DEBUG && nobodyToAsk) {
+            Log.i(TAG, "Approved without a person, on the benchmark's emulator only: ${req.name}")
+            return null
+        }
         val answer = onRequestConfirmation(decision.titleArabic, decision.summaryArabic, decision.destructive, req.name)
         if (answer == FloatingHudController.ConfirmationOutcome.APPROVED_TOUCH ||
             answer == FloatingHudController.ConfirmationOutcome.APPROVED_VOICE
@@ -2854,6 +2873,13 @@ class PhoneToolExecutor(
     private data class Quad(val a: Int, val b: Int, val c: Int, val d: Int)
 
     companion object {
+        /**
+         * Set only by the benchmark setup of debug builds, and only on an emulator: an empty phone with invented data where nobody can
+         * press "yes". A release build never reads it, and what is blocked outright stays blocked.
+         */
+        @Volatile
+        var nobodyToAsk = false
+
         private const val OWN_SCREEN_NOTE = "This is SkyPilot's own screen, not the app the user asked about, and its content stays hidden. Nothing is " +
             "blocked: open the app or page the task needs. If you were already there, you left it with one 'back' too many."
         private const val NO_CONTACT_NOTE = "This searched only the names of contacts that have a phone number. Before you tell the user that the " +
@@ -2863,6 +2889,7 @@ class PhoneToolExecutor(
 
         /** What [UiTreeExtractor.labelMatchScore] gives a whole word inside a longer label. */
         private const val WHOLE_WORD = 88
+        private val READING_TOOLS = setOf("read_screen_text", "read_document", "read_notifications")
         private val SHIZUKU_ONLY_TOOLS = setOf("run_shell", "force_stop_app")
         private const val ARG_TO_NAME = "_to_name"
         private const val ARG_TO_NUMBER = "_to_number"

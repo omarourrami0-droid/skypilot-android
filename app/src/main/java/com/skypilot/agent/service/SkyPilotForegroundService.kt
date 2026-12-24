@@ -47,6 +47,7 @@ import com.skypilot.agent.i18n.AutomationStrings
 import com.skypilot.agent.i18n.DeckCopy
 import com.skypilot.agent.live.AgentPhase
 import com.skypilot.agent.live.AgentStateStore
+import com.skypilot.agent.live.AnswerChecker
 import com.skypilot.agent.live.BidiLiveClient
 import com.skypilot.agent.live.LiveInteractionsClient
 import com.skypilot.agent.live.LiveSessionClient
@@ -167,6 +168,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
     /** Outlives the session, so that the last seconds of a film are written after the user pressed stop. */
     private val filmScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val resultJudge = ResultJudge { prefs.apiKeyFor(AiProvider.GEMINI) }
+    private val answerChecker = AnswerChecker { prefs.apiKeyFor(AiProvider.GEMINI) }
     private var nudgeJob: Job? = null
 
     /** Set by report_result: whether the task was completed, and the sentence shown in Activity. */
@@ -331,7 +333,11 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
                 reportedResult = completed to text
                 TestTrace.said(if (completed) "RESULT" else "BLOCKED", text)
                 val canJudge = screen != null && canJudge()
-                when (val reply = taskDriver.onReport(completed, blocker, hasJudge = canJudge || screen == null)) {
+                // A wrong number must not even be said, so this check comes first; the one of the final screen runs while the result is spoken.
+                val recount = if (completed && blocker == null && canJudge() && taskDriver.mayRecount()) {
+                    answerChecker.objection(taskDriver.forJudge, text, toolExecutor.seenScreens.all())
+                } else null
+                if (recount != null) recount.also { taskDriver.recounted() } else when (val reply = taskDriver.onReport(completed, blocker, hasJudge = canJudge || screen == null)) {
                     is TaskDriver.Reply.NotYet -> {
                         Log.i(TAG, "Report completed=$completed not accepted yet")
                         reply.instruction
