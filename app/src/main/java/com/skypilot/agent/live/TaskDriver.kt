@@ -40,6 +40,14 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     private var actionsAtRefusal = -1
     private var emptyReports = 0
     private var stalls = 0
+    private var reads = 0
+    private var askedForItems = false
+    private var askedToSearch = false
+
+    /** A check has opened the task again. What is on the screen may be finished work, so it is looked at before anything is touched. */
+    var reopened = false
+        private set
+    private var looked = true
     private var advices = 0
     private var checkedAt = -1
     private var recounts = 0
@@ -107,6 +115,11 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         actionsAtRefusal = -1
         emptyReports = 0
         stalls = 0
+        if (!continues) reads = 0
+        askedForItems = false
+        askedToSearch = false
+        reopened = false
+        looked = true
         advices = 0
         checkedAt = -1
         recounts = 0
@@ -126,10 +139,16 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
 
     @Synchronized
     fun onAction(tool: String, changedScreen: Boolean, what: String = "") {
+        if (tool in READING_TOOLS) {
+            reads++
+            looked = true
+            history.addLast(tool + if (what.isEmpty()) "" else "(${what.take(60)})")
+        }
+        if (tool in LOOKING_TOOLS && tool != "report_result" && tool != "update_plan") looked = true
         if (tool !in TOUCHING_TOOLS) return
         actions++
         if (changedScreen) silentTurns = 0
-        history.addLast("$tool${if (what.isEmpty()) "" else "(${what.take(40)})"}${if (changedScreen) "" else " (screen did not change)"}")
+        history.addLast("$tool${if (what.isEmpty()) "" else "(${what.take(60)})"}${if (changedScreen) "" else " (screen did not change)"}")
         while (history.size > 45) history.removeFirst()
     }
 
@@ -164,6 +183,10 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     @Synchronized
     fun refusal(tool: String, userSpokeAtMs: Long): String? {
         if (tool in LOOKING_TOOLS) return null
+        if (reopened && !looked && !closed && tool !in GOING_TOOLS) {
+            looked = true // said once; from now on the screen has been seen, because every answer carries it
+            return "Nothing was touched. The task was reported as done before, so look first: compare the screen with the request (see_screen, scroll, read_screen_text). If it is all there, report again. Then do only what is missing, one touch at a time."
+        }
         if (finishedAtMs > 0L) {
             val justSpoke = userSpokeAtMs > finishedAtMs - SPOKE_JUST_BEFORE_MS && now() - userSpokeAtMs < NOT_TRANSCRIBED_YET_MS
             return if (justSpoke) null else "The task is finished and accepted. Do not touch the phone again until the user asks for something new."
@@ -205,8 +228,8 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
 
     /** [hasJudge]: an independent model will look at the final screen, so the working model does not have to doubt itself. */
     @Synchronized
-    fun onReport(completed: Boolean, blocker: String? = null, hasJudge: Boolean = false): Reply {
-        if (closed || actions == 0) return accept()
+    fun onReport(completed: Boolean, blocker: String? = null, hasJudge: Boolean = false, nothingFound: Boolean = false, items: String = ""): Reply {
+        if (closed || actions + reads == 0) return accept()
         if (!completed) {
             if (declined) return accept()
             if (actions == actionsAtRefusal && emptyReports++ < MAX_EMPTY_REPORTS) {
@@ -221,6 +244,20 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
             )
         }
         if (blocker != null && blockers++ < MAX_BLOCKERS) return Reply.NotYet("Not finished: $blocker Do only that, then report again.")
+        if (nothingFound && !askedToSearch && !conditional.containsMatchIn(request)) {
+            askedToSearch = true
+            return Reply.NotYet(
+                "\"Nothing found\" needs a second look. Open the best result row even if its counter says 0, go to the end of the list, or try one other place or spelling. " +
+                    "If you have done exactly that already, report again now."
+            )
+        }
+        if (everyOne.containsMatchIn(request) && !askedForItems && !allDone(items)) {
+            askedForItems = true
+            return Reply.NotYet(
+                "The request is about all of them. First only look: go to the end of the list and count how many there are and how many are done. Do not undo or repeat anything. " +
+                    "If some are left, do those. Then report again with items, for example \"3 of 3: Anna, Ben, Carl\"."
+            )
+        }
         if (!hasJudge && actions > 1 && !selfChecked) {
             selfChecked = true
             return Reply.NotYet(
@@ -233,10 +270,16 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
 
     /** A question about numbers whose answer has not been sent back too often yet. */
     @Synchronized
-    fun mayRecount(): Boolean = !closed && actions > 0 && recounts < MAX_RECOUNTS && AnswerChecker.isAboutNumbers(request)
+    fun mayRecount(): Boolean = !closed && actions + reads > 0 && recounts < MAX_RECOUNTS && AnswerChecker.isAboutNumbers(request)
 
     @Synchronized
     fun recounted() { recounts++ }
+
+    /** "3 of 3", "5/5" or a list without numbers: the report has thought about it. "2 of 5" has not finished. */
+    private fun allDone(items: String): Boolean {
+        val (done, all) = Regex("(\\d+)\\s*(?:of|/|out of|von|sur|de|من)\\s*(\\d+)").find(items)?.destructured ?: return items.isNotBlank()
+        return done.toInt() >= all.toInt()
+    }
 
     private fun accept(): Reply {
         closed = true
@@ -250,6 +293,8 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         val same = missing.trim().equals(lastMissing, ignoreCase = true)
         if (overruled >= MAX_OVERRULES || same) return null
         overruled++
+        reopened = true
+        looked = false
         lastMissing = missing.trim()
         closed = false
         finishedAtMs = 0L
@@ -295,6 +340,19 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         private const val MAX_RECOUNTS = 2
         private const val MAX_EMPTY_REPORTS = 2
         private const val MAX_STALLS = 2
+        private val READING_TOOLS = setOf("read_file", "read_document", "read_screen_text")
+
+        /** Getting to a place undoes nothing. */
+        private val GOING_TOOLS = setOf("scroll", "open_app", "press_key", "open_url", "swipe", "open_settings_page")
+
+        /** "Every day at seven" is a time, not a list. */
+        private val everyOne = Regex(
+            "\\b(?:all|every|each)\\b(?!\\s+(?:day|days|night|morning|evening|week|month|year|hour|hours|time|the time|monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekday|weekdays|right|good))|" +
+                "\\b(?:tous|toutes|chaque)\\b(?!\\s+(?:les )?(?:jours?|matins?|soirs?|semaines?|mois|heures?))|\\b(?:todos|todas|cada)\\b(?!\\s+(?:los |las )?(?:d[ií]as?|semanas?|meses|noches?))|" +
+                "(?:جميع|كل(?!\\s*(?:يوم|نهار|صباح|ليلة|أسبوع|شهر|ساعة|مرة)))(?=\\s)|所有|全部",
+            RegexOption.IGNORE_CASE
+        )
+        private val conditional = Regex("\\b(?:if|whether|falls|ob|si)\\b|إذا|إلا كان|واش|هل|如果|是否", RegexOption.IGNORE_CASE)
         private const val MAX_ADVICES = 5
         private val CHECK_UPS = setOf(14, 26, 38)
         private const val REMIND_EVERY = 8

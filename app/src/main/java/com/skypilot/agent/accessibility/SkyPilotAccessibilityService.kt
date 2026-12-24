@@ -1006,9 +1006,10 @@ class SkyPilotAccessibilityService : AccessibilityService() {
      * 2. Sensitive-masked Clipboard (EXTRA_IS_SENSITIVE) + ACTION_PASTE, restoring or clearing clipboard after verify
      * Returns submittedViaIme so PhoneToolExecutor NEVER sends a duplicate Shizuku Enter!
      */
-    fun typeIntoFocusedField(text: String, clearFirst: Boolean, submit: Boolean, at: Pair<Int, Int>? = null): TypeFieldResult {
+    fun typeIntoFocusedField(text: String, clearFirst: Boolean, submit: Boolean, wanted: AccessibilityNodeInfo? = null): TypeFieldResult {
         // Some apps keep the focus on their first field whatever is touched. The field that was asked for wins over the focused one.
-        val target = at?.let { (x, y) -> editableAt(x, y) } ?: findEditableTargetAcrossWindows()
+        // It is remembered as a field, not as a place: when the keyboard opens, another field may move there.
+        val target = wanted?.takeIf { it.refresh() && it.isEditable && it.isVisibleToUser } ?: findEditableTargetAcrossWindows()
             ?: return TypeFieldResult(false, "No editable text field focused or visible", false)
 
         val targetIsPassword = UiTreeExtractor.isSensitiveNode(target)
@@ -1176,7 +1177,7 @@ class SkyPilotAccessibilityService : AccessibilityService() {
     }
 
     /** The text field that lies at this point of the screen, the innermost one if several do. */
-    private fun editableAt(x: Int, y: Int): AccessibilityNodeInfo? {
+    fun editableAt(x: Int, y: Int): AccessibilityNodeInfo? {
         val rect = Rect()
         fun hit(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
             if (!node.isVisibleToUser || !rect.also { node.getBoundsInScreen(it) }.contains(x, y)) return null
@@ -1200,7 +1201,7 @@ class SkyPilotAccessibilityService : AccessibilityService() {
     }
 
     /** The list or page that takes up most of the screen of the app in front. */
-    private fun mainScrollable(vertical: Boolean): AccessibilityNodeInfo? {
+    private fun mainScrollable(vertical: Boolean, at: Pair<Int, Int>? = null): AccessibilityNodeInfo? {
         val root = try { rootInActiveWindow } catch (_: Throwable) { null } ?: return null
         if (root.packageName?.toString() == packageName) return null
         val rect = Rect()
@@ -1213,7 +1214,9 @@ class SkyPilotAccessibilityService : AccessibilityService() {
             if (n.isScrollable && scrollsVertically(n) == vertical) {
                 n.getBoundsInScreen(rect)
                 val area = rect.width().toLong() * rect.height()
-                if (area >= bestArea) { best = n; bestArea = area } // of two of the same size the inner one really scrolls
+                if (at != null) {
+                    if (rect.contains(at.first, at.second)) best = n // deeper ones come later: the innermost list at this place
+                } else if (area >= bestArea) { best = n; bestArea = area } // of two of the same size the inner one really scrolls
             }
             for (i in 0 until n.childCount) n.getChild(i)?.let(queue::addLast)
         }
@@ -1232,9 +1235,9 @@ class SkyPilotAccessibilityService : AccessibilityService() {
     }
 
     /** Moves the main list on by one page, without the momentum of a swipe that flies past entries. False when it cannot. */
-    fun scrollPage(direction: String): Boolean = try {
+    fun scrollPage(direction: String, at: Pair<Int, Int>? = null): Boolean = try {
         val vertical = direction == "up" || direction == "down"
-        val action = mainScrollable(vertical)?.let { n ->
+        val action = mainScrollable(vertical, at)?.let { n ->
             when (direction) {
                 "down" -> canGo(n, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
                 "up" -> canGo(n, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)
@@ -1245,6 +1248,13 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         action != null && action.first.performAction(action.second.id)
     } catch (_: Throwable) {
         false
+    }
+
+    /** How far Android's back gesture reaches in from the left and right edge; 0 on phones with navigation buttons. */
+    fun backGestureWidth(): Int = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) 0 else try {
+        getSystemService(android.view.WindowManager::class.java).currentWindowMetrics.windowInsets.getInsets(android.view.WindowInsets.Type.systemGestures()).let { maxOf(it.left, it.right) }
+    } catch (_: Throwable) {
+        0
     }
 
     /** Pulls the screen like a finger that stops before it lets go, so that nothing flies on afterwards. */

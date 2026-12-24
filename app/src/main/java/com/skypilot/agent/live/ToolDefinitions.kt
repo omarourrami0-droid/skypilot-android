@@ -31,7 +31,7 @@ object ToolDefinitions {
         ),
         ToolSpec(
             name = "read_screen_text",
-            description = "Read all text on the current screen. With whole_page=true it scrolls down to the end by itself and returns everything from here on, each row once: use that whenever an answer or a decision depends on a whole list, chat, cart, article or page. complete=false means there was even more.",
+            description = "Read all text on the current screen. With whole_page=true it goes to the beginning and then to the end by itself and returns everything, each row once: use that whenever an answer or a decision depends on a whole list, chat, cart, article or page. complete=false means it could not read all of it.",
             params = listOf(ToolParam("whole_page", "boolean", "Scroll to the end and return the text of the whole page (default false: only what is visible)."))
         ),
         ToolSpec(
@@ -59,6 +59,8 @@ object ToolDefinitions {
             params = listOf(
                 ToolParam("completed", "boolean", "true only if the final screen proves the whole request was done. false if any part is missing, blocked or uncertain.", required = true),
                 ToolParam("working", "string", "Only when the user asked a question: list every item on the screen that counts, with its numbers and dates, and work the answer out from them in the unit that was asked for. Days are not events, and a range from the 4th to the 10th is 7 days."),
+                ToolParam("items", "string", "Only when the request is about all or several items: how many there are at the end of the list and which are done, like '3 of 3: Anna, Ben, Carl'."),
+                ToolParam("nothing_found", "boolean", "true if your result is that something does not exist, was not found, or nothing had to be done."),
                 ToolParam("result", "string", "One short sentence in the user's language: what is now true, or what is missing and why. For a question: the answer that follows from the working, in the form asked for.", required = true)
             )
         ),
@@ -187,6 +189,8 @@ object ToolDefinitions {
                     enumValues = listOf("down", "up", "left", "right")
                 ),
                 ToolParam("amount", "string", "Scroll distance: 'small', 'medium', or 'large' (default 'medium').", enumValues = listOf("small", "medium", "large")),
+                ToolParam("x", "integer", "With y: a point (0..1000) inside the strip, side list or open menu that should move, if it is not the main list."),
+                ToolParam("y", "integer", "See x."),
                 ToolParam("until_text", "string", "Keep scrolling until this text is on the screen."),
                 ToolParam("to_end", "boolean", "Keep scrolling until the end in this direction.")
             )

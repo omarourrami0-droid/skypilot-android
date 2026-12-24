@@ -344,6 +344,8 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             },
             onShowMe = { x, y, caption -> hud?.showMe(x, y, caption) },
             refusalFor = { tool -> taskDriver.refusal(tool, AgentStateStore.userSpokeAtMs) },
+            taskWords = { taskDriver.title },
+            isReopened = { taskDriver.reopened },
             onResultReported = { completed, text, blocker, screen ->
                 reportedResult = completed to text
                 TestTrace.said(if (completed) "RESULT" else "BLOCKED", text)
@@ -352,7 +354,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
                 val recount = if (completed && blocker == null && canJudge() && taskDriver.mayRecount()) {
                     answerChecker.objection(taskDriver.forJudge, text, toolExecutor.seenScreens.all())
                 } else null
-                if (recount != null) recount.also { taskDriver.recounted() } else when (val reply = taskDriver.onReport(completed, blocker, hasJudge = canJudge || screen == null)) {
+                if (recount != null) recount.also { taskDriver.recounted() } else when (val reply = taskDriver.onReport(completed, blocker, hasJudge = canJudge || screen == null, nothingFound = toolExecutor.lastNothingFound, items = toolExecutor.lastItems)) {
                     is TaskDriver.Reply.NotYet -> {
                         Log.i(TAG, "Report completed=$completed not accepted yet")
                         reply.instruction
@@ -1302,7 +1304,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             }
             // Every call gets an answer, even a cancelled one: the APIs reject a turn with a missing result.
             val outcome = finished ?: cancelledOutcome(request)
-            taskDriver.onAction(request.name, outcome.resultJson.optBoolean("screen_changed", outcome.resultJson.optBoolean("ok")), aimOf(request))
+            taskDriver.onAction(request.name, outcome.resultJson.optBoolean("screen_changed", outcome.resultJson.optBoolean("ok")), aimOf(request, outcome.resultJson))
             if (outcome.resultJson.optBoolean("confirmation_cancelled")) taskDriver.onDeclined()
             knownWays.onStep(request.name, request.arguments, outcome.resultJson.optBoolean("ok", !outcome.isError), outcome.resultJson.optBoolean("screen_changed"))
             advise(outcome)
@@ -1376,7 +1378,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
 
     /** Asks the independent judge once. Returns what is missing, or null when the task is over. */
     private suspend fun secondOpinion(claim: String, screen: ByteArray): String? {
-        val verdict = resultJudge.judge(taskDriver.forJudge, claim, screen, taskDriver.lastSteps)
+        val verdict = resultJudge.judge(taskDriver.forJudge, claim, screen, taskDriver.allSteps.takeLast(2_400))
         Log.i(TAG, "Second opinion: ${if (verdict == null) "none" else "done=${verdict.done}"}")
         if (verdict == null || verdict.done || verdict.missing.isBlank()) return null
         val instruction = taskDriver.overrule(verdict.missing)
@@ -1393,7 +1395,9 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         nudgeJob?.cancel()
         serviceScope.launch {
             val working = toolExecutor.lastWorking
-            val verdict = resultJudge.judge(taskDriver.forJudge, if (working.isEmpty()) claim else "$claim (worked out like this: $working)", screen, taskDriver.lastSteps)
+            val counted = toolExecutor.lastItems
+            val told = claim + (if (working.isEmpty()) "" else " (worked out like this: $working)") + (if (counted.isEmpty()) "" else " (items: $counted)")
+            val verdict = resultJudge.judge(taskDriver.forJudge, told, screen, taskDriver.allSteps.takeLast(2_400))
             Log.i(TAG, "Check afterwards: ${if (verdict == null) "none" else "done=${verdict.done}"}")
             if (verdict?.done == true && taskDriver.endedAt == ending) Log.i(TAG, "Way remembered: ${knownWays.learn(taskDriver.title)}")
             if (verdict == null || verdict.done || verdict.missing.isBlank()) return@launch
@@ -1459,9 +1463,16 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         advisor.unstick(taskDriver.forJudge, problem, taskDriver.allSteps, toolExecutor.taskNotes, toolExecutor.recentPictures())
 
     /** What a touch was aimed at, for the judge: "tap_text(Follow)" tells more than "tap_text". Typed words stay out of it. */
-    private fun aimOf(request: ToolCallRequest): String = listOf("expected_label", "label", "query", "direction", "page", "name").firstNotNullOfOrNull { key ->
-        request.arguments.optString(key).takeIf { it.isNotBlank() }
-    } ?: if (request.name == "tap_text") request.arguments.optString("text") else ""
+    private fun aimOf(request: ToolCallRequest, result: JSONObject): String = when (request.name) {
+        "tap_text" -> request.arguments.optString("text")
+        "tap_sequence" -> request.arguments.optString("steps")
+        "type_text" -> if (request.arguments.optBoolean("submit")) "and submitted" else ""
+        "send_sms", "whatsapp_send" -> "to " + request.arguments.optString("recipient").ifEmpty { request.arguments.optString("number") }
+        "calendar_add" -> request.arguments.optString("title").take(24) + " " + result.optString("saved_as").ifEmpty { "in the editor, not saved yet" }
+        else -> result.optString("touched").ifEmpty {
+            listOf("expected_label", "label", "query", "until_text", "direction", "page", "name", "url").firstNotNullOfOrNull { key -> request.arguments.optString(key).takeIf { it.isNotBlank() } }.orEmpty()
+        }
+    }.let { what -> if (result.optBoolean("ok", true)) what else "$what: failed" }
 
     @Volatile
     private var lastSignAtMs = 0L

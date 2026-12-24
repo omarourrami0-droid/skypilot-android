@@ -91,6 +91,9 @@ class PhoneToolExecutor(
     private val onRequestConfirmation: suspend (title: String, summary: String, destructive: Boolean, toolName: String) -> FloatingHudController.ConfirmationOutcome,
     private val onStepRecorded: (MissionStepSummary) -> Unit,
     /** Returns null when the report is accepted, or what is still to be done. */
+    /** The words of the task, and whether it was opened again after a report. */
+    private val taskWords: () -> String = { "" },
+    private val isReopened: () -> Boolean = { false },
     private val onResultReported: suspend (completed: Boolean, result: String, blocker: String?, screen: ByteArray?) -> String? = { _, _, _, _ -> null },
     /** True when the task is over and this tool must not touch the phone any more. */
     private val refusalFor: (tool: String) -> String? = { null },
@@ -112,7 +115,10 @@ class PhoneToolExecutor(
     var isCounting: () -> Boolean = { false }
 
     private fun remember(tool: String, outcome: ToolCallOutcome) {
-        if (tool in READING_TOOLS && isCounting()) seenScreens.add(outcome.resultJson.toString().take(6_000), null)
+        if (tool !in READING_TOOLS || outcome.isError || !isCounting()) return
+        val words = outcome.resultJson.optString("text").ifEmpty { outcome.resultJson.optString("answer").ifEmpty { outcome.resultJson.toString() } }
+        val counted = outcome.resultJson.optInt("line_count", -1).let { if (it >= 0) "(counted by the phone: $it lines) " else "" }
+        seenScreens.add((if (outcome.resultJson.optBoolean("complete", true)) "" else "(NOT COMPLETE, there was more) ") + counted + words.take(14_000), null)
     }
 
     private fun rememberPicture(source: android.graphics.Bitmap, snap: ScreenSnapshot?) {
@@ -132,6 +138,8 @@ class PhoneToolExecutor(
         doneOnce.clear()
         seenScreens.clear()
         taskNotes = ""
+        writtenOnce.clear()
+        doubted.clear()
         pickedFile = null
         synchronized(lastPictures) { lastPictures.clear() }
         loopDetector.reset()
@@ -144,6 +152,8 @@ class PhoneToolExecutor(
         doneOnce.clear()
         seenScreens.clear()
         taskNotes = ""
+        writtenOnce.clear()
+        doubted.clear()
         pickedFile = null
         synchronized(lastPictures) { lastPictures.clear() }
         replans = 0
@@ -235,11 +245,8 @@ class PhoneToolExecutor(
         val currentHash = currentSnap?.let { it.structuralHash * 31 + pictureVersion } ?: 0
         val pictureBefore = pictureVersion
         val currentElemCount = currentSnap?.elements?.size ?: -1
-        val loopArgsKey = if (args.has("epoch")) {
-            JSONObject(args.toString()).apply { remove("epoch") }.toString()
-        } else {
-            args.toString()
-        }
+        // Models write the same call with its arguments in changing order.
+        val loopArgsKey = args.keys().asSequence().filterNot { it == "epoch" || it == "long_press" && !args.optBoolean(it) }.sorted().joinToString { "$it=${args.opt(it)}" }
         val loopVerdict = loopDetector.recordAndEvaluate(request.name, loopArgsKey, currentHash, currentElemCount)
         if (loopVerdict.status == LoopDetector.Status.PAUSE_ASK_USER && replans < 3) {
             // Being stuck on one route is no reason to stop the task: force a different one first.
@@ -273,6 +280,9 @@ class PhoneToolExecutor(
             )
         }
 
+        if (request.name in SENDING_TOOLS) {
+            holdBack(args.optString("message").ifEmpty { args.optString("reply_text") }, "sent", args.optString(ARG_TO_NUMBER))?.let { return@withContext errorOutcome(request, it) }
+        }
         val once = onceKey(request)
         val outcome = if (once != null && once in doneOnce) alreadyDone(request) else try {
             when (request.name) {
@@ -809,9 +819,18 @@ class PhoneToolExecutor(
         var fullText = a11y.readFullScreenText()
         var complete: Boolean? = null
         if (req.arguments.optBoolean("whole_page", false)) {
-            val page = PageText().apply { add(fullText.lines()) }
-            complete = false
+            val until = SystemClock.uptimeMillis() + WHOLE_PAGE_MS
+            // To the beginning first: a chat opens at its newest message. Only through the list itself, since pulling a page down reloads it.
+            var ups = 0
+            while (ups < 15 && SystemClock.uptimeMillis() < until && a11y.moreAboveAndBelow()?.first == true && a11y.scrollPage("up")) {
+                ups++
+                a11y.settle(firstMs = 350L)
+            }
+            val fromStart = a11y.moreAboveAndBelow()?.first != true
+            val page = PageText().apply { add(a11y.readFullScreenText().lines()) }
+            var toEnd = false
             for (i in 1..MAX_PAGES) {
+                if (SystemClock.uptimeMillis() > until) break
                 val before = a11y.extractSnapshot().structuralHash
                 if (!a11y.scrollPage("down")) {
                     val (ax, ay) = a11y.normToPx(500, 780)
@@ -820,11 +839,14 @@ class PhoneToolExecutor(
                 }
                 a11y.settle(firstMs = 350L)
                 if (isPrivacyShieldActive(a11y).first) break
+                if (a11y.extractSnapshot().structuralHash == before) {
+                    delay(700) // many lists load more only when their end is reached
+                    if (a11y.extractSnapshot().structuralHash == before && a11y.moreAboveAndBelow()?.second != true) { toEnd = true; break }
+                }
                 page.add(a11y.readFullScreenText().lines())
-                if (a11y.extractSnapshot().structuralHash == before) { complete = true; break }
             }
             fullText = page.text(MAX_PAGE_TEXT)
-            if (fullText.length >= MAX_PAGE_TEXT) complete = false
+            complete = fromStart && toEnd && fullText.length < MAX_PAGE_TEXT
         }
         onStepRecorded(
             MissionStepSummary(
@@ -842,8 +864,8 @@ class PhoneToolExecutor(
                 .put("text", fullText)
                 .apply {
                     if (complete != null) put("complete", complete)
-                    if (complete == false) put("note", "The page goes on: this is only its beginning.")
-                    if (complete == null && a11y.moreAboveAndBelow()?.second == true) put("note", "This is only what is visible, the list goes on below. whole_page=true reads to its end in one step.")
+                    if (complete == false) put("note", "This is not everything: the page is longer than what could be read in one go.")
+                    if (complete == null && a11y.moreAboveAndBelow()?.let { it.first || it.second } == true) put("note", "This is only what is visible, there is more above or below. whole_page=true reads all of it in one step.")
                 }
         )
     }
@@ -874,7 +896,15 @@ class PhoneToolExecutor(
     var lastWorking: String = ""
         private set
 
+    /** What the last report said about lists and about finding nothing. */
+    var lastItems = ""
+        private set
+    var lastNothingFound = false
+        private set
+
     private suspend fun handleReportResult(req: ToolCallRequest): ToolCallOutcome {
+        lastItems = req.arguments.optString("items").trim().take(300)
+        lastNothingFound = req.arguments.optBoolean("nothing_found", false)
         lastWorking = req.arguments.optString("working").trim().take(600)
         delay(700) // let a message leave or a page finish loading before it is judged
         val snap = SkyPilotAccessibilityService.instance?.extractSnapshot()
@@ -909,6 +939,29 @@ class PhoneToolExecutor(
 
     /** The last screens the working model saw, for the advisor. */
     fun recentPictures(): List<ByteArray> = synchronized(lastPictures) { lastPictures.toList() }
+
+    private val writtenOnce = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val doubted = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    /**
+     * Two mistakes that cannot be taken back once a message is out: a date in the wrong year, and the same message a second time after a
+     * check has opened the task again. Each is stopped once; whoever means it calls again.
+     */
+    private fun holdBack(text: String, verb: String, where: String): String? {
+        val words = text.trim().lowercase()
+        if (words.length < 8) return null
+        val year = java.time.LocalDate.now().year
+        val odd = Regex("\\b(20\\d\\d)[-/.]\\d{1,2}[-/.]\\d{1,2}\\b").findAll(words).map { it.groupValues[1].toInt() }.firstOrNull { it > year && it.toString() !in taskWords() }
+        if (odd != null && doubted.add("year $words")) {
+            return "Nothing was $verb. The text says $odd, but today is ${java.time.LocalDate.now()} and the request does not name $odd. Correct the year, or do it again unchanged if $odd is really meant."
+        }
+        val key = "$words|$where"
+        if (isReopened() && key in writtenOnce && doubted.add("again $key")) {
+            return "Nothing was $verb. You wrote exactly this before in this task. Look whether it has gone out (the chat, the Sent folder): then it is done, report it. Only if it really did not arrive, do it again."
+        }
+        writtenOnce.add(key)
+        return null
+    }
 
     /** What the model wrote down for later in this task. It comes back with every result, because older screens are forgotten. */
     @Volatile
@@ -1294,6 +1347,7 @@ class PhoneToolExecutor(
                 .put("ok", ok)
                 .put("verified", ok && changed)
                 .put("tapped_norm", "($xNorm,$yNorm)")
+                .apply { hitEl?.let { put("touched", if (it.isUnnamedIcon()) "icon without a name at $xNorm,$yNorm" else it.primaryLabel().take(60)) } }
                 .put("screen_changed", changed)
                 .put("screenshot_attached", postJpeg != null)
                 .put("screen_now", payload),
@@ -1489,8 +1543,12 @@ class PhoneToolExecutor(
         val dur = req.arguments.optInt("duration_ms", 320).coerceIn(80, 2500)
         val beforeHash = a11y.lastSnapshot?.structuralHash ?: 0
 
-        val (x1, y1) = a11y.normToPx(x1n, y1n)
+        val (saidX1, y1) = a11y.normToPx(x1n, y1n)
         val (x2, y2) = a11y.normToPx(x2n, y2n)
+        // Starting inside the strip of Android's back gesture would leave the app instead of moving something in it.
+        val edge = a11y.backGestureWidth()
+        val width = a11y.normToPx(1000, 0).first
+        val x1 = if (edge > 0 && abs(x2 - saidX1) > abs(y2 - y1)) saidX1.coerceIn(edge + 8, (width - edge - 8).coerceAtLeast(edge + 8)) else saidX1
         // Android treats a swipe that barely moves as a tap, so it gets the same check as a tap.
         val density = context.resources.displayMetrics.density
         if (kotlin.math.hypot((x2 - x1).toDouble(), (y2 - y1).toDouble()) < MIN_SWIPE_DP * density) {
@@ -1539,6 +1597,8 @@ class PhoneToolExecutor(
         val until = req.arguments.optString("until_text").trim()
         val toEnd = req.arguments.optBoolean("to_end", false)
         val searching = until.isNotEmpty() || toEnd
+        val place = if (req.arguments.has("x") && req.arguments.has("y")) a11y.normToPx(req.arguments.optInt("x"), req.arguments.optInt("y")) else null
+        val deadline = SystemClock.uptimeMillis() + SEARCH_SCROLL_MS
         fun found() = until.isNotEmpty() && a11y.findElementsByText(until, exact = false).any { !it.editable }
 
         val span = if (large || searching) 620 else if ("small" in said) 260 else 440
@@ -1547,16 +1607,21 @@ class PhoneToolExecutor(
             "up" -> Quad(500, 500 - span / 2, 500, 500 + span / 2)
             "right" -> Quad(500 + span / 2, 500, 500 - span / 2, 500)
             else -> Quad(500 - span / 2, 500, 500 + span / 2, 500)
+        }.let { q ->
+            // A strip of choices or a side list is pulled where it lies.
+            if (place == null) q
+            else if (dir == "left" || dir == "right") q.copy(b = req.arguments.optInt("y").coerceIn(40, 960), d = req.arguments.optInt("y").coerceIn(40, 960))
+            else q.copy(a = req.arguments.optInt("x").coerceIn(60, 940), c = req.arguments.optInt("x").coerceIn(60, 940))
         }
         var hash = a11y.extractSnapshot().structuralHash
         var moved = false
         var atEnd = false
         var there = found()
         var pages = 0
-        while (!there && !atEnd && pages < (if (searching) MAX_PAGES else 1)) {
+        while (!there && !atEnd && pages < (if (searching) MAX_PAGES else 1) && SystemClock.uptimeMillis() < deadline) {
             pages++
             // Whole pages go through the list itself. It has no momentum, and it knows when it has reached its end.
-            if (!((large || searching) && a11y.scrollPage(dir))) {
+            if (!((large || searching || place != null) && a11y.scrollPage(dir, place))) {
                 val (ax, ay) = a11y.normToPx(x1, y1)
                 val (bx, by) = a11y.normToPx(x2, y2)
                 if (prefs.aimReticleEnabled) onSwipeTrail(ax.toFloat(), ay.toFloat(), bx.toFloat(), by.toFloat())
@@ -1564,8 +1629,13 @@ class PhoneToolExecutor(
             }
             a11y.settle(firstMs = 350L)
             val now = a11y.extractSnapshot().structuralHash
-            if (now == hash) atEnd = true else moved = true
-            hash = now
+            if (now != hash) moved = true
+            else if (searching) {
+                delay(700)
+                val later = a11y.extractSnapshot().structuralHash
+                if (later == hash) atEnd = true else moved = true
+            } else atEnd = true
+            hash = a11y.extractSnapshot().structuralHash
             there = found()
         }
         settleAndShoot(a11y)
@@ -1610,14 +1680,14 @@ class PhoneToolExecutor(
         } else {
             snap.elements.firstOrNull { it.focused && it.editable } ?: snap.elements.firstOrNull { it.editable }
         }
-        var aim: Pair<Int, Int>? = null
+        var wanted: android.view.accessibility.AccessibilityNodeInfo? = null
         if (elementId > 0 && field != null) {
             // Focusing taps the element. That is harmless on a text field but not on a button.
             if (!field.editable) {
                 enforceTapTargetConfirmation(req, field.primaryLabel(), field.viewId, a11y)?.let { return it }
             }
             val (cxPx, cyPx) = a11y.touchPoint(field) ?: return hiddenOutcome(req, a11y, field)
-            aim = cxPx to cyPx
+            wanted = a11y.editableAt(cxPx, cyPx)
             if (prefs.aimReticleEnabled) {
                 onPreTapAim(cxPx.toFloat(), cyPx.toFloat(), field.primaryLabel())
                 delay(prefs.pointerTravelMs)
@@ -1627,18 +1697,20 @@ class PhoneToolExecutor(
             // The keyboard is up once the field is really ready. A search box may first open another page, which takes longer.
             for (i in 0 until 14) if (a11y.keyboardBounds() == null) delay(100) else break
         }
+        val looksLikeSearch = searchFieldRegex.containsMatchIn("${field?.hint} ${field?.contentDesc} ${field?.viewId?.substringAfterLast('/')}")
+        if (!looksLikeSearch) holdBack(text, "typed", field?.primaryLabel().orEmpty())?.let { return visualError(req, a11y, it) }
         if (submit) enforceSubmitConfirmation(req, field, a11y)?.let { return it }
         // Whoever searches for something new never wants it glued to the last search.
-        val clearFirst = req.arguments.optBoolean("clear_first", false) || (field != null && searchFieldRegex.containsMatchIn("${field.hint} ${field.contentDesc} ${field.viewId.substringAfterLast('/')}"))
+        val clearFirst = req.arguments.optBoolean("clear_first", false) || looksLikeSearch
 
         // Levels 1 & 2 via AccessibilityService (never submits twice!)
         val typingAt = System.currentTimeMillis()
-        var typeRes = a11y.typeIntoFocusedField(text, clearFirst, submit, aim)
+        var typeRes = a11y.typeIntoFocusedField(text, clearFirst, submit, wanted)
         for (attempt in 1..2) {
             if (typeRes.ok || typeRes.fieldChanged || typeRes.fieldNow.isNotEmpty() || typeRes.submittedViaIme) break
             // Touching a search box often opens another page with the real one: it was not there yet a moment ago.
             delay(600)
-            typeRes = a11y.typeIntoFocusedField(text, clearFirst = true, submit, aim)
+            typeRes = a11y.typeIntoFocusedField(text, clearFirst = true, submit, wanted)
         }
         val typedAt = System.currentTimeMillis()
         var isSensitive = typeRes.isPassword || tappedIsPassword || focusedIsPassword || a11y.isFocusedFieldPassword()
@@ -3106,6 +3178,8 @@ class PhoneToolExecutor(
         /** Screenfuls one call may scroll through, and the most text it brings back. */
         private const val MAX_PAGES = 25
         private const val MAX_PAGE_TEXT = 14_000
+        private const val WHOLE_PAGE_MS = 28_000L
+        private const val SEARCH_SCROLL_MS = 22_000L
         private val searchFieldRegex = Regex("search|url_bar|find|query|بحث|ابحث|recherch|rechercher|buscar|suche|搜索|查找", RegexOption.IGNORE_CASE)
         private const val NO_CONTACT_NOTE = "This searched only the names of contacts that have a phone number. Before you tell the user that the " +
             "contact does not exist, search in the Contacts app itself."
@@ -3115,6 +3189,7 @@ class PhoneToolExecutor(
         /** What [UiTreeExtractor.labelMatchScore] gives a whole word inside a longer label. */
         private const val WHOLE_WORD = 88
         private val READING_TOOLS = setOf("read_screen_text", "read_document", "read_file", "read_notifications")
+        private val SENDING_TOOLS = setOf("send_sms", "whatsapp_send", "reply_notification")
         private val SHIZUKU_ONLY_TOOLS = setOf("run_shell", "force_stop_app")
         private const val ARG_TO_NAME = "_to_name"
         private const val ARG_TO_NUMBER = "_to_number"

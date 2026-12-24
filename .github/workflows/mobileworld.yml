@@ -108,6 +108,13 @@ jobs:
           cd ~/mw && uv run mw eval --agent_type ./skypilot_agent.py --model_name "${{ matrix.model }}" --task "$TASKS" \
             --max_round 50 --step_wait_time 0.2 --auto-retry 0 --log_file_root traj_logs/skypilot || echo "eval ended with $?"
           [ ! -f stopped.txt ] || echo "::warning::Stopped early: $(cat stopped.txt)"
+          # Tasks whose setup failed get one more try, whatever SkyPilot did in them. Both numbers are reported.
+          docker exec "$BOX" cat /var/log/server.log > /tmp/server1.log 2>/dev/null || true
+          AGAIN=$(python3 broken.py traj_logs/skypilot /tmp/server1.log); echo "broken setup: ${AGAIN:-none}"
+          if [ -n "$AGAIN" ] && [ ! -f stopped.txt ]; then
+            uv run mw eval --agent_type ./skypilot_agent.py --model_name "${{ matrix.model }}" --task "$AGAIN" \
+              --max_round 50 --step_wait_time 0.2 --auto-retry 0 --log_file_root traj_logs/again || echo "eval ended with $?"
+          fi
 
       - name: Take the key out of every file that is kept
         if: always()

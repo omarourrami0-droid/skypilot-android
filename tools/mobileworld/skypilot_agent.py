@@ -134,8 +134,11 @@ class SkyPilotAgent(BaseAgent):
                 logger.info(f"SkyPilot: {m[0]}")
             elif m := re.search(r"Approved without a person.*?: (\w+)", line):
                 logger.info(f"SkyPilot: approved without a person: {m[1]}")
-            elif m := re.search(r"(?:Second opinion|Check afterwards): done=(\w+)", line):
-                self.verdict, self.last = m[1] == "true", time.time()
+            elif m := re.search(r"((?:Second opinion|Check afterwards): (?:done=)?(\w+)|Task opened again: \w+|Model stopped early.*|Report completed=.*)", line):
+                logger.info(f"SkyPilot: {m[1]}")
+                self.last = time.time()
+                if m[2] in ("true", "false"):
+                    self.verdict = m[2] == "true"
             elif m := re.search(r"Usage: in (\d+), cached (\d+), out (\d+)", line):
                 for k, v in zip(("in", "cached", "out"), m.groups()):
                     self.used[k] += int(v)

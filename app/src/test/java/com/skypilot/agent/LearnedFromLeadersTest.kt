@@ -47,6 +47,60 @@ class LearnedFromLeadersTest {
     }
 
     @Test
+    fun `a chat built upside down is read in the right order`() {
+        val page = PageText()
+        page.add(listOf("Team", "Tuesday", "Wednesday", "Message"))
+        assertTrue(page.add(listOf("Team", "Sunday", "Monday", "Tuesday", "Message")))
+        assertTrue(page.add(listOf("Team", "Friday", "Saturday", "Message")))
+        assertEquals(listOf("Team", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday", "Message"), page.text(1000).lines())
+    }
+
+    @Test
+    fun `all of them means counting them`() {
+        val d = driver("Follow everyone: open the list and follow all people on it")
+        d.onAction("tap", true)
+        assertTrue((d.onReport(true, hasJudge = true) as Reply.NotYet).instruction.contains("count how many"))
+        assertEquals("asked once, then it is the judge's turn", Reply.Accepted, d.onReport(true, hasJudge = true))
+        val counted = driver("احذف جميع الرسائل القديمة").apply { onAction("tap", true) }
+        assertEquals(Reply.Accepted, counted.onReport(true, hasJudge = true, items = "3 of 3: a, b, c"))
+        val half = driver("Save every picture of the post").apply { onAction("tap", true) }
+        assertTrue(half.onReport(true, hasJudge = true, items = "1 of 3") is Reply.NotYet)
+        listOf("Set an alarm for every day at 7", "Turn it off all night", "فيقني كل يوم مع السبعة").forEach {
+            assertEquals(it, Reply.Accepted, driver(it).apply { onAction("set", true); onAction("tap", true) }.onReport(true, hasJudge = true))
+        }
+    }
+
+    @Test
+    fun `nothing found is looked at twice, a question with if is not`() {
+        val d = driver("Like the posts about dogs").apply { onAction("tap", true) }
+        assertTrue(d.onReport(true, hasJudge = true, nothingFound = true) is Reply.NotYet)
+        assertEquals(Reply.Accepted, d.onReport(true, hasJudge = true, nothingFound = true))
+        assertEquals(Reply.Accepted, driver("Check if Anna wrote to me").apply { onAction("tap", true) }.onReport(true, hasJudge = true, nothingFound = true))
+    }
+
+    @Test
+    fun `a task opened again is looked at before anything is touched`() {
+        val d = driver("Keep the last three and unfollow the rest").apply { onAction("tap", true) }
+        d.onReport(true, hasJudge = true)
+        assertNotNull(d.overrule("the header still says 11"))
+        assertTrue(d.reopened)
+        assertNull("looking is always allowed", d.refusal("see_screen", 0L))
+        assertTrue(d.refusal("tap_sequence", 0L)!!.contains("look first"))
+        assertNull("said once", d.refusal("tap", 0L))
+        val looked = driver("Keep the last three and unfollow the rest").apply { onAction("tap", true); onReport(true, hasJudge = true); overrule("x"); onAction("see_screen", false) }
+        assertNull(looked.refusal("tap", 0L))
+    }
+
+    @Test
+    fun `an answer read from a file alone is checked too`() {
+        val d = driver("How many lines does the file have?")
+        assertFalse(d.mayRecount())
+        d.onAction("read_file", false, "a.txt")
+        assertTrue(d.mayRecount())
+        assertTrue(d.allSteps.contains("read_file(a.txt)"))
+    }
+
+    @Test
     fun `times are given as people write them`() {
         val zone = ZoneId.of("Europe/Paris")
         val at = LocalTime.parse("2026-03-31 14:30", zone)!!

@@ -127,7 +127,7 @@ class AnswerChecker(private val apiKey: () -> String) {
             val parts = JSONArray().put(text(prompt(question)))
             screens.forEachIndexed { i, (words, jpeg) ->
                 // A picture shows how things belong together; the bare words of a calendar page made the counters count wrong.
-                parts.put(text("SCREEN ${i + 1}: ${if (jpeg != null) "" else words.take(6_000)}"))
+                parts.put(text("SCREEN ${i + 1}: ${if (jpeg != null) "" else words.take(14_500)}"))
                 if (jpeg != null) parts.put(JSONObject().put("inline_data", JSONObject().put("mime_type", "image/jpeg").put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP))))
             }
             val item = type("OBJECT").put("required", JSONArray().put("name"))
