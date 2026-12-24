@@ -55,7 +55,9 @@ class ProtocolAndGuardTest {
         for (i in 0 until decls.length()) {
             val d = decls.getJSONObject(i)
             assertEquals("NON_BLOCKING", d.getString("behavior"))
-            assertEquals("OBJECT", d.getJSONObject("parameters").getString("type"))
+            val takesArguments = ToolDefinitions.allTools.first { it.name == d.getString("name") }.params.isNotEmpty()
+            assertEquals(takesArguments, d.has("parameters"))
+            if (takesArguments) assertEquals("OBJECT", d.getJSONObject("parameters").getString("type"))
         }
     }
 

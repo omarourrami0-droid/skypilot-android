@@ -185,6 +185,17 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
     @Volatile
     private var lastModelReply: String = ""
 
+    /** Set by a tool call: what the model says after it is a new reply. */
+    @Volatile
+    private var replyIsOld = false
+
+    /** A model that thinks says when it is at work. A reminder at that moment would cut it off, so it is held back until it is idle. */
+    @Volatile
+    private var modelBusy = false
+
+    @Volatile
+    private var heldBack: String? = null
+
     private var automationWatchJob: Job? = null
 
     /** Set by "stop" and cleared by the next command: until then no tool may run, whatever the model asks for. */
@@ -635,7 +646,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             thinkingLevel = thinking,
             voiceName = prefs.voiceName,
             languageCode = prefs.languageCode,
-            systemInstruction = ToolDefinitions.buildSystemInstruction(
+            systemInstruction = ToolDefinitions.also { it.unavailable = toolsWithoutUse() }.buildSystemInstruction(
                 customInstructions = prefs.customInstructions,
                 fullAuthority = prefs.fullAuthorityMode,
                 trustLevel = prefs.trustLevel,
@@ -1068,6 +1079,8 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
     // ---- LiveSessionListener callbacks ----
 
     override fun onConnected(sessionId: String?) {
+        modelBusy = false
+        heldBack = null
         val canProceed = synchronized(sessionTransitionLock) {
             if (userRequestedStop.get() || isStopping.get() || liveClient == null) {
                 false
@@ -1114,6 +1127,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
     }
 
     override fun onAudioOutput(pcm24kBytes: ByteArray) {
+        lastSignAtMs = System.currentTimeMillis()
         if (userRequestedStop.get() || isStopping.get()) return
         audioEngine?.enqueuePlayback(pcm24kBytes)
         val cur = AgentStateStore.state.value
@@ -1141,6 +1155,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
     }
 
     override fun onTranscript(source: String, text: String, isFinal: Boolean) {
+        lastSignAtMs = System.currentTimeMillis()
         if (userRequestedStop.get() || isStopping.get()) return
         val cleaned = text.replace(Regex("\\s+"), " ").trim()
         if (cleaned.isEmpty()) return
@@ -1185,7 +1200,11 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             }
         }
 
-        if (source != "user") lastModelReply = cleaned
+        if (source != "user") {
+            // Words arrive in pieces. Judged by its last piece alone, "Let me set that for you. ... Try again in a moment." was no promise.
+            lastModelReply = if (replyIsOld) cleaned else "$lastModelReply $cleaned".trim().takeLast(600)
+            replyIsOld = false
+        }
         val role = if (source == "user") LogEntry.Role.USER else LogEntry.Role.MODEL
         AgentStateStore.appendLog(role, cleaned)
         AgentStateStore.update { it.copy(liveCaption = cleaned) }
@@ -1223,6 +1242,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
     }
 
     override fun onInterrupted() {
+        modelBusy = false
         if (userRequestedStop.get() || isStopping.get()) return
         audioEngine?.flushPlayback()
         AgentStateStore.update {
@@ -1252,6 +1272,8 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             return
         }
 
+        lastSignAtMs = System.currentTimeMillis()
+        replyIsOld = true
         Log.i(TAG, "Tool call received: ${request.name}, open calls=${toolResults.received()}")
         val label = friendlyToolArabic(request)
         film?.step(label)
@@ -1273,10 +1295,10 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             }
             // Every call gets an answer, even a cancelled one: the APIs reject a turn with a missing result.
             val outcome = finished ?: cancelledOutcome(request)
-            taskDriver.onAction(request.name, outcome.resultJson.optBoolean("screen_changed", outcome.resultJson.optBoolean("ok")))
+            taskDriver.onAction(request.name, outcome.resultJson.optBoolean("screen_changed", outcome.resultJson.optBoolean("ok")), aimOf(request))
             if (outcome.resultJson.optBoolean("confirmation_cancelled")) taskDriver.onDeclined()
             knownWays.onStep(request.name, request.arguments, outcome.resultJson.optBoolean("ok", !outcome.isError), outcome.resultJson.optBoolean("screen_changed"))
-            taskDriver.budgetHint()?.let { outcome.resultJson.put("budget", it) }
+            taskDriver.budgetHint()?.let { outcome.resultJson.put("budget", it) } ?: taskDriver.reminder()?.let { outcome.resultJson.put("the_task", it) }
             val answers = toolResults.finished(outcome)
             run {
                 if (userRequestedStop.get() || isStopping.get()) return@run
@@ -1285,6 +1307,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
                     AgentStateStore.update { it.copy(framesSent = it.framesSent + 1) }
                 }
                 liveClient?.sendToolResults(answers)
+                watchForSilence()
                 answers.forEach { answer ->
                     answer.inlineJpegBytes?.let {
                         TestTrace.frameSent(it, answer.name)
@@ -1301,16 +1324,23 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
     }
 
     override fun onStatusChanged(status: String) {
+        lastSignAtMs = System.currentTimeMillis()
         if (userRequestedStop.get() || isStopping.get()) return
         when (status.lowercase()) {
             "in_progress" -> {
+                modelBusy = true
                 if (AgentStateStore.state.value.phase == AgentPhase.LISTENING) {
                     AgentStateStore.update { it.copy(phase = AgentPhase.THINKING, currentActionBanner = str().thinkingBanner) }
                     syncHud()
                 }
             }
             "idle" -> {
+                modelBusy = false
                 if (toolJobs.isNotEmpty()) return
+                heldBack?.let { message ->
+                    heldBack = null
+                    if (taskDriver.unfinished) return sendBackToWork(message)
+                }
                 when (val next = if (halted.get()) TaskDriver.Next.Stop else taskDriver.onIdle(lastModelReply)) {
                     is TaskDriver.Next.GoOn -> sendBackToWork(next.message)
                     TaskDriver.Next.CheckScreen -> checkScreenThenStop()
@@ -1327,6 +1357,11 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         }
         syncHud()
         if (runningAutomation != null || guestAutomation != null) finishAutomationWhenQuiet()
+    }
+
+    private fun toolsWithoutUse(): Set<String> = buildSet {
+        if (!ShizukuBridge.isReady()) addAll(listOf("run_shell", "force_stop_app"))
+        if (packageManager.getLaunchIntentForPackage("com.whatsapp") == null) add("whatsapp_send")
     }
 
     private fun canJudge(): Boolean = sessionModel().provider == AiProvider.GEMINI && prefs.apiKeyFor(AiProvider.GEMINI).isNotBlank()
@@ -1377,6 +1412,30 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         }
     }
 
+    /** What a touch was aimed at, for the judge: "tap_text(Follow)" tells more than "tap_text". Typed words stay out of it. */
+    private fun aimOf(request: ToolCallRequest): String = listOf("expected_label", "label", "query", "direction", "page", "name").firstNotNullOfOrNull { key ->
+        request.arguments.optString(key).takeIf { it.isNotBlank() }
+    } ?: if (request.name == "tap_text") request.arguments.optString("text") else ""
+
+    @Volatile
+    private var lastSignAtMs = 0L
+    private var silenceJob: Job? = null
+
+    /** The model answers a result within seconds. If nothing at all comes, the task would hang until the user notices. */
+    private fun watchForSilence() {
+        lastSignAtMs = System.currentTimeMillis()
+        silenceJob?.cancel()
+        silenceJob = serviceScope.launch {
+            delay(SILENCE_MS)
+            val now = AgentStateStore.state.value
+            if (toolJobs.isNotEmpty() || halted.get() || now.needsUser || now.handedOver || System.currentTimeMillis() - lastSignAtMs < SILENCE_MS) return@launch
+            taskDriver.afterSilence()?.let {
+                Log.w(TAG, "Nothing from the model for ${SILENCE_MS / 1000} s")
+                sendBackToWork(it)
+            }
+        }
+    }
+
     /** The model stopped before the task was proved finished. Waits a moment in case it resumes by itself. */
     private fun sendBackToWork(message: String) {
         nudgeJob?.cancel()
@@ -1387,6 +1446,10 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             val resumed = now.stepCount != stepsBefore || toolJobs.isNotEmpty()
             val userTalks = now.isRunning && AgentStateStore.audioLevels.value.input > 0.35f
             if (resumed || userTalks || !taskDriver.unfinished && taskDriver.wasRealTask || halted.get() || now.handedOver || now.needsUser || liveClient?.isConnected() != true) return@launch
+            if (modelBusy) {
+                heldBack = message
+                return@launch
+            }
             Log.i(TAG, "Model stopped early after ${now.stepCount} steps: sent back to work")
             lastModelReply = ""
             AgentStateStore.update { it.copy(phase = AgentPhase.THINKING, currentActionBanner = str().thinkingBanner) }
@@ -1826,6 +1889,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
         private const val AUTOMATION_TIMEOUT_MS = 10 * 60_000L
         private const val AUTOMATION_QUIET_MS = 8_000L
         private const val NUDGE_DELAY_MS = 1_200L
+        private const val SILENCE_MS = 25_000L
         private const val TRANSCRIPT_COALESCE_WINDOW_MS = 3_500L
 
         /**

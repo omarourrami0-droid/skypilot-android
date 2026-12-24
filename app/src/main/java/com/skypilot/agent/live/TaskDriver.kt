@@ -37,6 +37,9 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     private var selfChecked = false
     private var blockers = 0
     private var otherWays = 0
+    private var actionsAtRefusal = -1
+    private var emptyReports = 0
+    private var stalls = 0
     private var recounts = 0
     private var overruled = 0
     private var lastMissing = ""
@@ -95,6 +98,9 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         selfChecked = false
         blockers = 0
         otherWays = 0
+        actionsAtRefusal = -1
+        emptyReports = 0
+        stalls = 0
         recounts = 0
         overruled = 0
         lastMissing = ""
@@ -111,11 +117,11 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     private fun unfinishedNow() = !closed && actions > 0
 
     @Synchronized
-    fun onAction(tool: String, changedScreen: Boolean) {
+    fun onAction(tool: String, changedScreen: Boolean, what: String = "") {
         if (tool !in TOUCHING_TOOLS) return
         actions++
         if (changedScreen) silentTurns = 0
-        history.addLast("$tool${if (changedScreen) "" else " (screen did not change)"}")
+        history.addLast("$tool${if (what.isEmpty()) "" else "(${what.take(40)})"}${if (changedScreen) "" else " (screen did not change)"}")
         while (history.size > 14) history.removeFirst()
     }
 
@@ -161,6 +167,18 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         return null
     }
 
+    /** Nothing came back after a result: a live session can fall silent in the middle of a task. At most twice per task. */
+    @Synchronized
+    fun afterSilence(): String? {
+        if (closed || declined || actions == 0 || stalls >= MAX_STALLS) return null
+        stalls++
+        return "You have done and said nothing since the last result. The task is still open: \"$request\". Take the next step now, or call report_result."
+    }
+
+    /** The user's words again, every few steps: in a long task they slip out of what the model still remembers. */
+    @Synchronized
+    fun reminder(): String? = request.takeIf { !closed && actions > 0 && actions % REMIND_EVERY == 0 }
+
     /** Told to the model once at half and once near the end of the budget, so that it finishes instead of being cut off. */
     @Synchronized
     fun budgetHint(): String? {
@@ -174,11 +192,16 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     fun onReport(completed: Boolean, blocker: String? = null, hasJudge: Boolean = false): Reply {
         if (closed || actions == 0) return accept()
         if (!completed) {
-            if (declined || otherWays++ >= MAX_OTHER_WAYS) return accept()
+            if (declined) return accept()
+            if (actions == actionsAtRefusal && emptyReports++ < MAX_EMPTY_REPORTS) {
+                return Reply.NotYet("You reported again without trying anything. First do something on the phone that you have not done in this task yet, then report.")
+            }
+            if (otherWays++ >= MAX_OTHER_WAYS) return accept()
+            actionsAtRefusal = actions
             return Reply.NotYet(
-                "Do not give up yet. The user asked: \"$request\". Look at this fresh screen and take a route you have not tried " +
-                    "(the app's own search, scrolling, back, a menu, tapping by coordinates from the picture). " +
-                    "If that fails too, report completed=false and say exactly what blocks it."
+                "Do not give up yet. The user asked: \"$request\". Look at this fresh screen and take a route you have not tried: tap the result row, scroll to the end, " +
+                    "open the menus (also a title with a small arrow), the app's own search with fewer words, tapping by coordinates from the picture, " +
+                    "or the service's website in the browser if the app lacks the setting. If that fails too, report completed=false and say exactly what blocks it."
             )
         }
         if (blocker != null && blockers++ < MAX_BLOCKERS) return Reply.NotYet("Not finished: $blocker Do only that, then report again.")
@@ -215,7 +238,8 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         closed = false
         finishedAtMs = 0L
         return "Not finished yet. The user asked: \"$request\". On the screen this is still missing: \"$missing\". " +
-            "Do only that, then call report_result. Do not repeat steps that already worked, and never send anything twice."
+            "First only look: it may be there already, then report again at once. Otherwise do only what is missing, then call report_result. " +
+            "Never undo, repeat or send again anything that has been done."
     }
 
     @Synchronized
@@ -253,6 +277,9 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         private const val MAX_OTHER_WAYS = 2
         private const val MAX_BLOCKERS = 2
         private const val MAX_RECOUNTS = 2
+        private const val MAX_EMPTY_REPORTS = 2
+        private const val MAX_STALLS = 2
+        private const val REMIND_EVERY = 8
         private const val MAX_OVERRULES = 2
         private const val MAX_SILENT_TURNS = 2
         private const val MAX_NUDGES = 8
@@ -271,7 +298,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
 
         /** The only tools that stay allowed when nothing may be done any more. */
         private val LOOKING_TOOLS = setOf(
-            "see_screen", "read_screen_text", "update_plan", "report_result", "show_me", "list_automations", "resolve_contact", "search_contacts",
+            "zoom", "see_screen", "read_screen_text", "update_plan", "report_result", "show_me", "list_automations", "resolve_contact", "search_contacts",
             "list_apps", "use_skill", "device_status", "read_notifications", "recall_notes", "wait_seconds"
         )
 

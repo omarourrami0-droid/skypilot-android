@@ -320,6 +320,8 @@ class BidiLiveClient(
                     val args = fc.optJSONObject("args") ?: JSONObject()
                     if (id.isNotEmpty() && name.isNotEmpty()) {
                         listener.onToolCall(ToolCallRequest(id, name, args))
+                    } else {
+                        Log.w(TAG, "Tool call without id or name skipped")
                     }
                 }
             }
@@ -352,11 +354,12 @@ class BidiLiveClient(
             if (turnComplete) {
                 listener.onAudioOutputFinished()
             }
-            val interactionStatus = sc.optString("interactionStatus")
-            if (interactionStatus.isNotEmpty()) {
-                listener.onStatusChanged(interactionStatus.lowercase())
-            } else if (turnComplete) {
-                listener.onStatusChanged("idle")
+            // While it thinks, every spoken remark on the way ends with turnComplete; only the status says when the work is over.
+            val status = sc.optString("interactionStatus").uppercase()
+            when {
+                status.endsWith("IDLE") -> listener.onStatusChanged("idle")
+                status.endsWith("IN_PROGRESS") -> listener.onStatusChanged("in_progress")
+                turnComplete && config.thinkingLevel == ThinkingLevel.MINIMAL -> listener.onStatusChanged("idle")
             }
         }
     }

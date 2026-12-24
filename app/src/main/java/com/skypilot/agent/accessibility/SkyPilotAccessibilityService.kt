@@ -1006,8 +1006,9 @@ class SkyPilotAccessibilityService : AccessibilityService() {
      * 2. Sensitive-masked Clipboard (EXTRA_IS_SENSITIVE) + ACTION_PASTE, restoring or clearing clipboard after verify
      * Returns submittedViaIme so PhoneToolExecutor NEVER sends a duplicate Shizuku Enter!
      */
-    fun typeIntoFocusedField(text: String, clearFirst: Boolean, submit: Boolean): TypeFieldResult {
-        val target = findEditableTargetAcrossWindows()
+    fun typeIntoFocusedField(text: String, clearFirst: Boolean, submit: Boolean, at: Pair<Int, Int>? = null): TypeFieldResult {
+        // Some apps keep the focus on their first field whatever is touched. The field that was asked for wins over the focused one.
+        val target = at?.let { (x, y) -> editableAt(x, y) } ?: findEditableTargetAcrossWindows()
             ?: return TypeFieldResult(false, "No editable text field focused or visible", false)
 
         val targetIsPassword = UiTreeExtractor.isSensitiveNode(target)
@@ -1052,7 +1053,9 @@ class SkyPilotAccessibilityService : AccessibilityService() {
             }
         }
 
-        if (!ok && !targetIsPassword && !fieldChanged && commitThroughInputConnection(text, clearFirst, currentText.length)) {
+        // The keyboard's connection writes into the focused field, which must be this one.
+        val connected = findFocusedInputNode()?.let { it == target } ?: target.isFocused
+        if (!ok && !targetIsPassword && !fieldChanged && connected && commitThroughInputConnection(text, clearFirst, currentText.length)) {
             target.refresh()
             fieldChanged = realText(target) != currentText
             val match = TypedText.compare(target.text?.toString().orEmpty(), finalText)
@@ -1117,7 +1120,7 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         var submittedViaIme = false
         var enterAddsLine = false
         if (ok && submit) {
-            val key = keyboardAction()
+            val key = if (connected) keyboardAction() else null
             if (key == KeyboardAction.NewLine) {
                 enterAddsLine = true
             } else if (key is KeyboardAction.Submit && pressKeyboardAction(key.action)) {
@@ -1170,6 +1173,86 @@ class SkyPilotAccessibilityService : AccessibilityService() {
             }
         }
         return null
+    }
+
+    /** The text field that lies at this point of the screen, the innermost one if several do. */
+    private fun editableAt(x: Int, y: Int): AccessibilityNodeInfo? {
+        val rect = Rect()
+        fun hit(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            if (!node.isVisibleToUser || !rect.also { node.getBoundsInScreen(it) }.contains(x, y)) return null
+            for (i in node.childCount - 1 downTo 0) node.getChild(i)?.let(::hit)?.let { return it }
+            return node.takeIf { it.isEditable }
+        }
+        return collectNonOverlayRoots().firstNotNullOfOrNull(::hit)
+    }
+
+    private fun canGo(node: AccessibilityNodeInfo, vararg actions: AccessibilityNodeInfo.AccessibilityAction): AccessibilityNodeInfo.AccessibilityAction? {
+        val offered = node.actionList.map { it.id }
+        return actions.firstOrNull { it.id in offered }
+    }
+
+    private fun scrollsVertically(node: AccessibilityNodeInfo): Boolean {
+        if (canGo(node, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN) != null) return true
+        if (canGo(node, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT) != null) return false
+        val name = node.className?.toString().orEmpty()
+        if ("Pager" in name || "Horizontal" in name) return false
+        return node.collectionInfo?.let { it.rowCount > 1 || it.columnCount <= 1 } ?: true
+    }
+
+    /** The list or page that takes up most of the screen of the app in front. */
+    private fun mainScrollable(vertical: Boolean): AccessibilityNodeInfo? {
+        val root = try { rootInActiveWindow } catch (_: Throwable) { null } ?: return null
+        if (root.packageName?.toString() == packageName) return null
+        val rect = Rect()
+        var best: AccessibilityNodeInfo? = null
+        var bestArea = 0L
+        val queue = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
+        while (queue.isNotEmpty()) {
+            val n = queue.removeFirst()
+            if (!n.isVisibleToUser) continue
+            if (n.isScrollable && scrollsVertically(n) == vertical) {
+                n.getBoundsInScreen(rect)
+                val area = rect.width().toLong() * rect.height()
+                if (area >= bestArea) { best = n; bestArea = area } // of two of the same size the inner one really scrolls
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let(queue::addLast)
+        }
+        return best
+    }
+
+    /** Whether the main list goes on above and below what is visible; null when no list says so. */
+    fun moreAboveAndBelow(): Pair<Boolean, Boolean>? = try {
+        mainScrollable(vertical = true)?.let { n ->
+            val up = canGo(n, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)
+            val down = canGo(n, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+            (up != null) to (down != null)
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** Moves the main list on by one page, without the momentum of a swipe that flies past entries. False when it cannot. */
+    fun scrollPage(direction: String): Boolean = try {
+        val vertical = direction == "up" || direction == "down"
+        val action = mainScrollable(vertical)?.let { n ->
+            when (direction) {
+                "down" -> canGo(n, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+                "up" -> canGo(n, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)
+                "right" -> canGo(n, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+                else -> canGo(n, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)
+            }?.let { n to it }
+        }
+        action != null && action.first.performAction(action.second.id)
+    } catch (_: Throwable) {
+        false
+    }
+
+    /** Pulls the screen like a finger that stops before it lets go, so that nothing flies on afterwards. */
+    suspend fun dragPx(x1: Float, y1: Float, x2: Float, y2: Float): Boolean {
+        val pull = GestureDescription.StrokeDescription(Path().apply { moveTo(x1, y1); lineTo(x2, y2) }, 0L, 300L, true)
+        if (!dispatchGestureSuspend(GestureDescription.Builder().addStroke(pull).build())) return false
+        val rest = pull.continueStroke(Path().apply { moveTo(x2, y2) }, 0L, 90L, false)
+        return dispatchGestureSuspend(GestureDescription.Builder().addStroke(rest).build())
     }
 
     private fun findEditableTargetAcrossWindows(): AccessibilityNodeInfo? {

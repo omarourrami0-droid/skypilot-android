@@ -144,7 +144,9 @@ class TaskDriverTest {
     fun `giving up needs two other routes first`() {
         val d = task(2)
         assertTrue(d.onReport(false) is Reply.NotYet)
+        d.onAction("scroll", true)
         assertTrue(d.onReport(false) is Reply.NotYet)
+        d.onAction("press_key", true)
         assertEquals(Reply.Accepted, d.onReport(false))
     }
 

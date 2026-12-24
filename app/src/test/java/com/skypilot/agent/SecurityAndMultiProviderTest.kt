@@ -233,16 +233,16 @@ class SecurityAndMultiProviderTest {
     @Test
     fun multiProviderToolSchemasAndModelSubtitlesCoverAllProviders() {
         val oaRealtime = ToolDefinitions.toOpenAiRealtimeToolsJson()
-        assertEquals(47, oaRealtime.length())
+        assertEquals(49, oaRealtime.length())
         assertEquals("function", oaRealtime.getJSONObject(0).getString("type"))
         assertEquals("see_screen", oaRealtime.getJSONObject(0).getString("name"))
 
         val oaChat = ToolDefinitions.toOpenAiChatToolsJson()
-        assertEquals(47, oaChat.length())
+        assertEquals(49, oaChat.length())
         assertEquals("see_screen", oaChat.getJSONObject(0).getJSONObject("function").getString("name"))
 
         val anthropic = ToolDefinitions.toAnthropicToolsJson()
-        assertEquals(47, anthropic.length())
+        assertEquals(49, anthropic.length())
         assertEquals("see_screen", anthropic.getJSONObject(0).getString("name"))
         assertEquals("object", anthropic.getJSONObject(0).getJSONObject("input_schema").getString("type"))
 

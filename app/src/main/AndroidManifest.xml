@@ -83,6 +83,13 @@
             </intent-filter>
         </activity>
 
+        <!-- The system's file picker for the read_file tool; invisible itself -->
+        <activity
+            android:name=".control.ReadFileActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- Primary Full-Screen Observation, Composite Capture, Overlay & Control Accessibility Service -->
         <service
             android:name=".accessibility.SkyPilotAccessibilityService"

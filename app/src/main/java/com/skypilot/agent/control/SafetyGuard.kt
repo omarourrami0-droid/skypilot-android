@@ -142,7 +142,7 @@ object SafetyGuard {
     private val readOnlyTools = setOf(
         "see_screen", "read_screen_text", "device_status", "list_apps",
         "search_contacts", "resolve_contact", "read_notifications",
-        "recall_notes", "list_automations", "wait_seconds", "update_plan", "report_result", "show_me", "use_skill", "read_document"
+        "zoom", "recall_notes", "list_automations", "wait_seconds", "update_plan", "report_result", "show_me", "use_skill", "read_document"
     )
 
     private val externalOutboxTools = setOf(
@@ -150,7 +150,7 @@ object SafetyGuard {
     )
 
     private val untrustedSourceTools = setOf(
-        "read_notifications", "read_document", "open_url"
+        "read_notifications", "read_document", "read_file", "open_url"
     )
 
     private val browserPackages = setOf(
@@ -183,6 +183,7 @@ object SafetyGuard {
     private val riskyButtonArabicRegex = Regex(
         """(?:دفع|ادفع|تحويل\s*مالي|تحويل\s*المبلغ|حواله|ارسال|ارسل|سيفط|صيفط|شراء|اشتر|حذف|احذف|امسح|ازاله|الغاء\s*التثبيت|سماح|اسمح|موافقه\s*علي\s*الدفع|تثبيت)"""
     )
+    private val opensEditorRegex = Regex("""^(?:new|create|create a|create new|write|write a|compose) (?:post|toot|tweet|note)$|^(?:nouvelle publication|nouveau post|منشور جديد)$""")
     private val backsOutButtonRegex = Regex(
         """^(?:cancel|no|not now|close|back|dismiss|deny|don't allow|never mind|annuler|non|fermer|refuser|الغاء|لا|اغلاق|رفض|رجوع)$"""
     )
@@ -288,8 +289,10 @@ object SafetyGuard {
             )
         }
 
-        val isRiskyLabel = riskyButtonAsciiRegex.containsMatchIn(foldedCombined) ||
-            riskyButtonArabicRegex.containsMatchIn(foldedCombined)
+        // "New post" only opens an empty page to write on. Sending what is written there is still asked for.
+        val opensEditor = opensEditorRegex.matches(UiTreeExtractor.foldConfusables(targetLabel).trim())
+        val isRiskyLabel = !opensEditor && (riskyButtonAsciiRegex.containsMatchIn(foldedCombined) ||
+            riskyButtonArabicRegex.containsMatchIn(foldedCombined))
         if (isRiskyLabel && (trustLevel != TrustLevel.FULL_AUTHORITY || isUntrustedTaintActive())) {
             val (t, s) = when (effLang) {
                 "ar" -> "تأكيد نقرة حساسة" to "النقر على «${targetLabel.ifBlank { targetResId }.take(48)}»"

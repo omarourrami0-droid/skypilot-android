@@ -7,6 +7,9 @@ import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Longest label the model gets of one element. */
+private const val LABEL_LENGTH = 200
+
 data class UiElement(
     val id: Int,
     val text: String,
@@ -55,6 +58,9 @@ data class UiElement(
         else -> className.substringAfterLast('.')
     }
 
+    /** Cut words have to look cut: an address that simply ended after 80 characters was completed from imagination. */
+    private fun shownLabel(): String = primaryLabel().let { if (it.length <= LABEL_LENGTH) it else it.take(LABEL_LENGTH - 1) + "…" }
+
     /** An icon drawn as a letter of a private font, or with no words at all: nothing but the picture tells what it does. */
     fun isUnnamedIcon(): Boolean = clickable && !editable && viewId.isBlank() &&
         (text + contentDesc + hint).codePoints().allMatch { Character.isWhitespace(it) || Character.getType(it) == Character.PRIVATE_USE.toInt() }
@@ -70,7 +76,7 @@ data class UiElement(
 
     fun toCompactJson(): JSONObject = JSONObject().apply {
         put("id", id)
-        put("label", primaryLabel().take(80))
+        put("label", shownLabel())
         if (isUnnamedIcon()) put("unnamed_icon", true)
         put("x", normCenterX)
         put("y", normCenterY)
@@ -83,9 +89,9 @@ data class UiElement(
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
-        put("label", primaryLabel().take(90))
+        put("label", shownLabel())
         if (isUnnamedIcon()) put("unnamed_icon", true)
-        if (text.isNotBlank() && text != primaryLabel()) put("text", text.take(90))
+        if (text.isNotBlank() && text != primaryLabel()) put("text", text.take(LABEL_LENGTH))
         if (contentDesc.isNotBlank() && contentDesc != primaryLabel()) put("desc", contentDesc.take(80))
         if (viewId.isNotBlank()) put("res", viewId.substringAfterLast('/').take(48))
         put("type", className.substringAfterLast('.'))
@@ -592,7 +598,6 @@ object UiTreeExtractor {
         maxChars: Int = 12_000
     ): String {
         val sb = StringBuilder()
-        val seen = HashSet<String>()
         val roots = ArrayList<AccessibilityNodeInfo>()
 
         if (!windows.isNullOrEmpty()) {
@@ -608,9 +613,11 @@ object UiTreeExtractor {
             roots.add(activeRoot)
         }
 
-        fun walk(node: AccessibilityNodeInfo, depth: Int) {
+        // A row often repeats its children's words. Two rows with the same words are two rows, though: somebody may be counting them.
+        fun walk(node: AccessibilityNodeInfo, depth: Int, above: String) {
             if (depth > 36 || sb.length >= maxChars) return
             if (!node.isVisibleToUser) return
+            var words = above
             if (!isSensitiveNode(node)) {
                 val t = sanitizeUntrustedUiText(node.text?.toString().orEmpty())
                 val d = sanitizeUntrustedUiText(node.contentDescription?.toString().orEmpty())
@@ -619,18 +626,19 @@ object UiTreeExtractor {
                     d.isNotEmpty() -> d
                     else -> ""
                 }
-                if (piece.isNotEmpty() && seen.add(piece)) {
+                if (piece.isNotEmpty() && !above.contains(piece)) {
                     sb.append(piece).append('\n')
+                    words = piece
                 }
             }
             val count = node.childCount
             for (i in 0 until count) {
                 val child = try { node.getChild(i) } catch (_: Throwable) { null } ?: continue
-                walk(child, depth + 1)
+                walk(child, depth + 1, words)
             }
         }
 
-        roots.forEach { walk(it, 0) }
+        roots.forEach { walk(it, 0, "") }
         return sb.toString().trim().take(maxChars)
     }
 

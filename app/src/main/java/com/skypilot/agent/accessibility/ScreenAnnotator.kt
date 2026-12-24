@@ -4,19 +4,20 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import java.io.ByteArrayOutputStream
 import kotlin.math.max
 
 /**
- * Downscales screenshots for fast Live API ingestion (<= 1024px long edge),
+ * Downscales screenshots for fast Live API ingestion (<= 1280px long edge),
  * automatically redacts password/OTP input rectangles for privacy before transmission,
  * optionally draws Set-of-Marks numbered bounding boxes + a 0..1000 ruler grid,
  * and creates lightweight thumbnails for Mission History cards.
  */
 object ScreenAnnotator {
 
-    private const val MAX_LONG_EDGE = 1024
+    private const val MAX_LONG_EDGE = 1280
     private const val JPEG_QUALITY = 74
 
     fun encodeFrame(
@@ -87,6 +88,36 @@ object ScreenAnnotator {
             drawPrivacyRedaction(Canvas(copy), snapshot, copy.width, copy.height)
         }
         return copy
+    }
+
+    /**
+     * Part of the screen at full sharpness, for small print and icons. The parts are given in thousandths of the screen; the numbers
+     * along the edges are the same coordinates tap(x, y) takes.
+     */
+    fun magnify(source: Bitmap, snapshot: ScreenSnapshot?, left: Int, top: Int, right: Int, bottom: Int): ByteArray {
+        val safe = redactBitmapCopy(source, snapshot)
+        val l = left.coerceIn(0, 990) * safe.width / 1000
+        val t = top.coerceIn(0, 990) * safe.height / 1000
+        val w = (right.coerceIn(left + 10, 1000) * safe.width / 1000 - l).coerceAtLeast(1)
+        val h = (bottom.coerceIn(top + 10, 1000) * safe.height / 1000 - t).coerceAtLeast(1)
+        val scale = (1_400f / max(w, h)).coerceAtMost(4f)
+        val out = Bitmap.createBitmap((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawBitmap(safe, Rect(l, t, l + w, t + h), RectF(0f, 0f, out.width.toFloat(), out.height.toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
+        safe.recycle()
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(200, 0, 90); textSize = 26f; isFakeBoldText = true; setShadowLayer(4f, 0f, 0f, Color.WHITE) }
+        val line = Paint().apply { color = Color.rgb(200, 0, 90); strokeWidth = 2f }
+        for (i in 1..9) {
+            val x = out.width * i / 10f
+            val y = out.height * i / 10f
+            canvas.drawLine(x, 0f, x, 10f, line)
+            canvas.drawText((left + (right - left) * i / 10).toString(), x - 18f, 34f, ink)
+            if (out.height > 400) {
+                canvas.drawLine(0f, y, 10f, y, line)
+                canvas.drawText((top + (bottom - top) * i / 10).toString(), 12f, y + 9f, ink)
+            }
+        }
+        return ByteArrayOutputStream(96 * 1024).also { out.compress(Bitmap.CompressFormat.JPEG, 82, it); out.recycle() }.toByteArray()
     }
 
     private fun drawPrivacyRedaction(canvas: Canvas, snapshot: ScreenSnapshot, outW: Int, outH: Int) {

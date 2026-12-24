@@ -31,15 +31,25 @@ object ToolDefinitions {
         ),
         ToolSpec(
             name = "read_screen_text",
-            description = "Read ALL visible text on the current screen without the element count cap — ideal for summarizing long articles, WhatsApp chats, receipts, or settings.",
-            params = emptyList()
+            description = "Read all text on the current screen. With whole_page=true it scrolls down to the end by itself and returns everything from here on, each row once: use that whenever an answer or a decision depends on a whole list, chat, cart, article or page. complete=false means there was even more.",
+            params = listOf(ToolParam("whole_page", "boolean", "Scroll to the end and return the text of the whole page (default false: only what is visible)."))
+        ),
+        ToolSpec(
+            name = "zoom",
+            description = "Look at a part of the screen enlarged and sharp: small print, a page of a PDF, a photo, a row of icons without names. It touches nothing.",
+            params = listOf(
+                ToolParam("x", "integer", "Middle of the part, 0..1000.", required = true),
+                ToolParam("y", "integer", "Middle of the part, 0..1000.", required = true),
+                ToolParam("factor", "number", "How much larger, 2 to 6 (default 3).")
+            )
         ),
         ToolSpec(
             name = "update_plan",
             description = "Display a live visual checklist of your multi-step plan in SkyPilot's cockpit and floating island so the user can follow progress in real time.",
             params = listOf(
                 ToolParam("steps_csv", "string", "Short step titles in the active UI/spoken language separated by '|' (e.g., 'Find contact|Open WhatsApp chat|Write message').", required = true),
-                ToolParam("active_index", "integer", "0-based index of the currently executing step (steps before it are marked DONE).", required = true)
+                ToolParam("active_index", "integer", "0-based index of the currently executing step (steps before it are marked DONE).", required = true),
+                ToolParam("notes", "string", "Your memory for this task: facts you will need later (names, numbers, dates, exact words) and, for 'all' or 'every', which items are done and which are left. It replaces the earlier notes and comes back with every result; older screens are forgotten.")
             )
         ),
 
@@ -167,7 +177,7 @@ object ToolDefinitions {
         ),
         ToolSpec(
             name = "scroll",
-            description = "Scroll the current screen or list smoothly in a direction.",
+            description = "Scroll the current screen or list. until_text scrolls until these words appear, to_end goes to the last (or first) entry: one call instead of many. end_reached=true means there is nothing more in that direction.",
             params = listOf(
                 ToolParam(
                     "direction",
@@ -176,7 +186,9 @@ object ToolDefinitions {
                     required = true,
                     enumValues = listOf("down", "up", "left", "right")
                 ),
-                ToolParam("amount", "string", "Scroll distance: 'small', 'medium', or 'large' (default 'medium').", enumValues = listOf("small", "medium", "large"))
+                ToolParam("amount", "string", "Scroll distance: 'small', 'medium', or 'large' (default 'medium').", enumValues = listOf("small", "medium", "large")),
+                ToolParam("until_text", "string", "Keep scrolling until this text is on the screen."),
+                ToolParam("to_end", "boolean", "Keep scrolling until the end in this direction.")
             )
         ),
         ToolSpec(
@@ -257,11 +269,12 @@ object ToolDefinitions {
         ),
         ToolSpec(
             name = "calendar_add",
-            description = "Add an event or reminder to the phone's Calendar directly.",
+            description = "Add an event to the phone's calendar. Give times as they are written on a clock; never calculate timestamps. The answer says exactly which day and time was used: compare it with the request.",
             params = listOf(
                 ToolParam("title", "string", "Event title.", required = true),
-                ToolParam("start_epoch_ms", "integer", "Optional start timestamp in epoch milliseconds (defaults to 1 hour from now)."),
-                ToolParam("duration_minutes", "integer", "Duration in minutes (default 60)."),
+                ToolParam("start", "string", "Start in the phone's local time as YYYY-MM-DD HH:MM, for example 2026-03-31 14:30.", required = true),
+                ToolParam("end", "string", "End in the same form, if it is known."),
+                ToolParam("duration_minutes", "integer", "Length in minutes if there is no end (default 60)."),
                 ToolParam("location", "string", "Optional event location."),
                 ToolParam("description", "string", "Optional notes.")
             )
@@ -275,8 +288,17 @@ object ToolDefinitions {
             )
         ),
         ToolSpec(
+            name = "read_file",
+            description = "Read a file that is stored on the phone without opening it in an app: PDF, picture, text, Word, or a ZIP archive and the files inside. It picks the file in the system's file picker (Downloads) by its name. Text comes back word for word with the exact line_count; for a PDF or picture ask one precise question.",
+            params = listOf(
+                ToolParam("name", "string", "The file's name as shown, for example 'report.pdf'. Leave it out only to read the file you have just picked by hand.", required = true),
+                ToolParam("question", "string", "What you need to know from it, with every condition of the user's request."),
+                ToolParam("inside", "string", "For an archive: the file in it to read. Without it you get the list of its files.")
+            )
+        ),
+        ToolSpec(
             name = "read_document",
-            description = "Analyze the latest PDF or image shared to SkyPilot using Gemini multimodal analysis and return a detailed summary.",
+            description = "Read the PDF or picture the user has shared to SkyPilot through Android's share menu. For any other file use read_file.",
             params = listOf(
                 ToolParam("question", "string", "Specific question to answer about the shared document/image.")
             )
@@ -437,9 +459,15 @@ object ToolDefinitions {
         )
     )
 
+    /** Tools this phone cannot run (no Shizuku, no WhatsApp). Offering them cost a step and a wait each time a model tried one. */
+    @Volatile
+    var unavailable: Set<String> = emptySet()
+
+    private val offered: List<ToolSpec> get() = allTools.filterNot { it.name in unavailable }
+
     fun toLiveInteractionsToolsJson(includeGoogleSearch: Boolean): JSONArray {
         val arr = JSONArray()
-        for (tool in allTools) {
+        for (tool in offered) {
             val props = JSONObject()
             val required = JSONArray()
             for (p in tool.params) {
@@ -473,7 +501,7 @@ object ToolDefinitions {
 
     fun toBidiToolsJson(includeGoogleSearch: Boolean, nonBlocking: Boolean = true): JSONArray {
         val decls = JSONArray()
-        for (tool in allTools) {
+        for (tool in offered) {
             val props = JSONObject()
             val required = JSONArray()
             for (p in tool.params) {
@@ -496,7 +524,8 @@ object ToolDefinitions {
             val decl = JSONObject()
                 .put("name", tool.name)
                 .put("description", tool.description)
-                .put("parameters", schema)
+            // Google's own examples declare a function without arguments by its name alone.
+            if (tool.params.isNotEmpty()) decl.put("parameters", schema)
             if (nonBlocking) {
                 decl.put("behavior", "NON_BLOCKING")
             }
@@ -516,7 +545,7 @@ object ToolDefinitions {
      */
     fun toOpenAiRealtimeToolsJson(): JSONArray {
         val arr = JSONArray()
-        for (tool in allTools) {
+        for (tool in offered) {
             arr.put(
                 JSONObject()
                     .put("type", "function")
@@ -533,7 +562,7 @@ object ToolDefinitions {
      */
     fun toOpenAiChatToolsJson(): JSONArray {
         val arr = JSONArray()
-        for (tool in allTools) {
+        for (tool in offered) {
             val fn = JSONObject()
                 .put("name", tool.name)
                 .put("description", tool.description)
@@ -552,7 +581,7 @@ object ToolDefinitions {
      */
     fun toAnthropicToolsJson(): JSONArray {
         val arr = JSONArray()
-        for (tool in allTools) {
+        for (tool in offered) {
             arr.put(
                 JSONObject()
                     .put("name", tool.name)
@@ -660,7 +689,10 @@ Execution & Intelligence Strategy (Autonomous, Verified, Zero-Error):
 1. FINISH THE WHOLE TASK. Split every request into its parts first (which app, which person or item, what exactly, what must be true at the end). Keep acting, one tool after another, until every part is visibly true. Opening an app, starting a search or reaching a page is never the end of a request. Do not end your turn, summarise or ask "shall I continue?" in the middle. After every tool you receive a fresh picture and `screen_now`: use them to choose the next step at once.
    - WHEN SOMETHING BLOCKS YOU: try at least three different routes (other label, coordinates from the picture, scrolling, the app's search, back, reopening the app) before you call it impossible. Text you can see in the picture but `tap_text` cannot find must be tapped with `tap(x, y)`.
    - WAIT FOR LOADING: if the picture shows a spinner or an empty page, call `wait_seconds` and look again instead of stopping.
-   - QUESTIONS: read everything the answer depends on, scroll until nothing is left to read, then work it out in `working` before you answer. The first number you see is rarely the answer.
+   - QUESTIONS: read everything the answer depends on (`read_screen_text(whole_page=true)` for a list, `read_file` for a file), then work it out in `working` before you answer. The first number you see is rarely the answer. Check the unit, the period and every condition of the question.
+   - "ALL" AND "EVERY": first find out how many there are, to the end of the list. Then do them one by one and keep in `notes` which are done. The first one is not all of them. Before you like, follow, save or tick something, look at its state: if it is already so, leave it.
+   - NOT FOUND IS NOT AN ANSWER YET: one empty search proves nothing. Tap the result row, try fewer words, look in the menus (a title with a small arrow opens one), and scroll to the end. Many account settings (export, import, invitations, language, filters, clean-up) exist only on the service's website: open it in the browser, where the user is often signed in.
+   - A CHANGE COUNTS ONLY WHEN IT IS SAVED: an open editor, a draft or a chosen value is not done. Press Save, Done or Send, and see that it is there.
    - PROVE IT, THEN STOP: when the final screen shows every part of the request, call `report_result(completed=true)` at once. When it answers accepted=true the task is over: say one sentence and wait. Never do anything the user did not ask for, never repeat a step that already worked, and never tap again "to make sure": looking is enough.
    - WRITE EXACTLY WHAT WAS ASKED: type only the user's words. Grey words in an empty field (Message, Search, رسالة) are placeholders, never part of the text. After typing, read `field_now`; it must equal the wanted text before you press send, and after sending the message must be visible in the chat, once. If a file has to go with it, send only when the file's name is visible in the draft.
    - NEVER GUESS A LOGIN: if an app asks for a user name, password or code the user did not give you, stop and report it. Never try one out.
@@ -676,7 +708,7 @@ Execution & Intelligence Strategy (Autonomous, Verified, Zero-Error):
 4. NEVER RE-OPEN AN ALREADY-OPEN APP: Check `screen_now.app_package` first. If the requested app is already open (or `open_app` returns `already_open: true`), act inside it immediately instead of calling `open_app` again. If `open_app` lists `other_matches`, switch to the other one if the user meant it.
 5. TWO-STEP BOARD / GAME MOVES (e.g., Chess): Moving a piece from A to B ALWAYS requires TWO verified steps: (1) tap the piece or source square, verify it is highlighted on the fresh screenshot, then (2) IMMEDIATELY tap the destination square, or `swipe` if drag-only. NEVER stop after only selecting the piece!
 6. MULTILINGUAL & MOROCCAN DARIJA COMMAND FLUENCY: Understand natural idioms across English, Arabic, French, and Moroccan Darija (`ورك/برك/كليكي على`=tap, `حرك/دّي`=move, `دير/ضغط`=press/do, `سيفط/صيفط`=send, `حل/فتح`=open, `رجع`=back, `هبط/نزل`=scroll down, `طلع`=scroll up, `قلب على`=search, `كتب`=type; Chess: `الكوين/الوزير/الملكة`=Queen, `البون/البيدق`=Pawn, `الرخ/الطور`=Rook, `الحصان`=Knight, `الفيل`=Bishop, `الملك`=King).
-7. FAST-PATH SHORTCUTS FIRST: Always prefer direct shortcuts over manual tapping: `whatsapp_send`, `resolve_contact`, `toggle_setting`, `navigate_to`, `play_media`, `calendar_add`, `open_settings_page`, `read_screen_text`, `read_document`, `share_screenshot`, `open_app`, `make_call`, `set_alarm`, `set_timer`, `reply_notification`.
+7. FAST-PATH SHORTCUTS FIRST: Always prefer direct shortcuts over manual tapping: `whatsapp_send`, `resolve_contact`, `toggle_setting`, `navigate_to`, `play_media`, `calendar_add`, `open_settings_page`, `read_screen_text`, `read_file`, `share_screenshot`, `open_app`, `make_call`, `set_alarm`, `set_timer`, `reply_notification`.
 8. After the last action of a task, call `report_result` with the honest outcome. Speak only when it answers `accepted: true`, in one sentence. For tasks taking 3+ steps, call `update_plan` first so the user sees live progress in the floating island.
 9. If the screen is off or locked, call `wake_and_unlock` first (PIN/password/pattern is strictly encrypted locally in Android Keystore; NEVER ask the user to speak their PIN, password, or pattern aloud).
 10. If a tool returns `confirmation_cancelled`, `blocked_by_policy`, or `privacy_shield_active`, respect the security boundary immediately without retrying or circumventing it.

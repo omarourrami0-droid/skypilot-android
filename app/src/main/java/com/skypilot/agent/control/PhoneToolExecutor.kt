@@ -64,6 +64,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -130,6 +131,8 @@ class PhoneToolExecutor(
         sequencesDone.clear()
         doneOnce.clear()
         seenScreens.clear()
+        taskNotes = ""
+        pickedFile = null
         loopDetector.reset()
         lastDeliveredSnap = null
     }
@@ -139,6 +142,8 @@ class PhoneToolExecutor(
         sequencesDone.clear()
         doneOnce.clear()
         seenScreens.clear()
+        taskNotes = ""
+        pickedFile = null
         replans = 0
     }
 
@@ -299,6 +304,8 @@ class PhoneToolExecutor(
                 "calendar_add" -> handleCalendarAdd(request)
                 "share_screenshot" -> handleShareScreenshot(request)
                 "read_document" -> handleReadDocument(request)
+                "read_file" -> handleReadFile(request)
+                "zoom" -> handleZoom(request)
                 "open_settings_page" -> handleOpenSettingsPage(request)
                 "open_app" -> handleOpenApp(request)
                 "list_apps" -> handleListApps(request)
@@ -341,6 +348,7 @@ class PhoneToolExecutor(
             }
         }
         remember(request.name, outcome)
+        if (taskNotes.isNotEmpty() && request.name != "update_plan") outcome.resultJson.put("your_notes", taskNotes)
         val elapsedMs = System.currentTimeMillis() - startedAt
         val okFlag = outcome.resultJson.optBoolean("ok", !outcome.isError)
         val changedFlag = outcome.resultJson.optBoolean("screen_changed", false)
@@ -383,6 +391,10 @@ class PhoneToolExecutor(
         // Said outright: a fast model once reported the answer it expected while the calculator showed another one.
         snap.typedInput()?.let { screen.put("input_field_shows", it) }
         if (SkyPilotAccessibilityService.instance?.keyboardBounds() != null) screen.put("keyboard_open", true)
+        SkyPilotAccessibilityService.instance?.moreAboveAndBelow()?.let { (above, below) ->
+            if (above) screen.put("more_above", true)
+            if (below) screen.put("more_below", true)
+        }
         SkyPilotAccessibilityService.instance?.floatingWindows()?.values?.firstOrNull()?.let { r ->
             val x = { px: Int -> px * 1000 / snap.screenWidth.coerceAtLeast(1) }
             val y = { px: Int -> px * 1000 / snap.screenHeight.coerceAtLeast(1) }
@@ -774,7 +786,7 @@ class PhoneToolExecutor(
         )
     }
 
-    private fun handleReadScreenText(req: ToolCallRequest): ToolCallOutcome {
+    private suspend fun handleReadScreenText(req: ToolCallRequest): ToolCallOutcome {
         val a11y = SkyPilotAccessibilityService.instance
             ?: return errorOutcome(req, "Accessibility service is not enabled.")
         val (shielded, shieldedPkg) = isPrivacyShieldActive(a11y)
@@ -791,7 +803,26 @@ class PhoneToolExecutor(
                     .put("note", "Privacy Shield suppressed screen text inside protected app ($shieldedPkg).")
             )
         }
-        val fullText = a11y.readFullScreenText()
+        var fullText = a11y.readFullScreenText()
+        var complete: Boolean? = null
+        if (req.arguments.optBoolean("whole_page", false)) {
+            val page = PageText().apply { add(fullText.lines()) }
+            complete = false
+            for (i in 1..MAX_PAGES) {
+                val before = a11y.extractSnapshot().structuralHash
+                if (!a11y.scrollPage("down")) {
+                    val (ax, ay) = a11y.normToPx(500, 780)
+                    val (bx, by) = a11y.normToPx(500, 260)
+                    a11y.dragPx(ax.toFloat(), ay.toFloat(), bx.toFloat(), by.toFloat())
+                }
+                a11y.settle(firstMs = 350L)
+                if (isPrivacyShieldActive(a11y).first) break
+                page.add(a11y.readFullScreenText().lines())
+                if (a11y.extractSnapshot().structuralHash == before) { complete = true; break }
+            }
+            fullText = page.text(MAX_PAGE_TEXT)
+            if (fullText.length >= MAX_PAGE_TEXT) complete = false
+        }
         onStepRecorded(
             MissionStepSummary(
                 "read_screen_text",
@@ -806,6 +837,11 @@ class PhoneToolExecutor(
                 .put("package", a11y.trueForegroundPackage.ifBlank { a11y.lastForegroundPackage })
                 .put("char_count", fullText.length)
                 .put("text", fullText)
+                .apply {
+                    if (complete != null) put("complete", complete)
+                    if (complete == false) put("note", "The page goes on: this is only its beginning.")
+                    if (complete == null && a11y.moreAboveAndBelow()?.second == true) put("note", "This is only what is visible, the list goes on below. whole_page=true reads to its end in one step.")
+                }
         )
     }
 
@@ -866,7 +902,12 @@ class PhoneToolExecutor(
         )
     }
 
+    /** What the model wrote down for later in this task. It comes back with every result, because older screens are forgotten. */
+    @Volatile
+    private var taskNotes = ""
+
     private fun handleUpdatePlan(req: ToolCallRequest): ToolCallOutcome {
+        if (req.arguments.has("notes")) taskNotes = req.arguments.optString("notes").trim().take(900)
         val raw = req.arguments.optString("steps_csv").trim()
         val activeIdx = req.arguments.optInt("active_index", 0)
         val parts = raw.split("|", "\n").map { it.trim() }.filter { it.isNotEmpty() }.take(8)
@@ -900,6 +941,9 @@ class PhoneToolExecutor(
         var autoRecoveredByLabel = false
         var driftedOriginalLabel = ""
 
+        // Several icons without a name side by side: the number alone once sent a mail five times instead of attaching a file to it.
+        if (el != null && el.isUnnamedIcon() && expectedLabel.none { it.isLetterOrDigit() }) return unnamedIconOutcome(req, a11y, snap, el, "")
+
         // Verify expected_label against the element at `id`; if IDs shifted, auto-heal via live tree!
         if (expectedLabel.isNotEmpty()) {
             val actualMatchesExpected = el != null && (
@@ -921,6 +965,8 @@ class PhoneToolExecutor(
                     el = liveMatches.first()
                     autoRecoveredByLabel = true
                     Log.i(TAG, "tap_element id=$id drifted ('$driftedOriginalLabel' != '$expectedLabel'); auto-recovered -> '${el.primaryLabel()}'")
+                } else if (numbered?.isUnnamedIcon() == true) {
+                    return unnamedIconOutcome(req, a11y, snap, numbered, expectedLabel)
                 } else {
                     val freshSnap = a11y.extractSnapshot()
                     val freshJpeg = capturePostActionFrame(freshSnap)
@@ -932,12 +978,7 @@ class PhoneToolExecutor(
                         inlineJpegBytes = freshJpeg,
                         resultJson = JSONObject()
                             .put("ok", false)
-                            .put("error", if (numbered?.isUnnamedIcon() == true) {
-                                "Nothing was touched. Element id=$id is an icon without a name at x=${numbered.normCenterX}, y=${numbered.normCenterY}, so nobody can tell " +
-                                    "whether it is '$expectedLabel'. Look at the fresh screenshot: which icon is '$expectedLabel'? Then use tap(x, y) on exactly that one."
-                            } else {
-                                "Element id=$id is now '$driftedOriginalLabel' (expected '$expectedLabel') and '$expectedLabel' was not found on screen. Inspect the fresh screenshot and screen_now."
-                            })
+                            .put("error", "Element id=$id is now '$driftedOriginalLabel' (expected '$expectedLabel') and '$expectedLabel' was not found on screen. Inspect the fresh screenshot and screen_now.")
                             .put("screenshot_attached", freshJpeg != null)
                             .put("screen_now", screenPayload(freshSnap, diff = false))
                     )
@@ -1026,6 +1067,47 @@ class PhoneToolExecutor(
                 .put("screen_now", payload),
             postJpeg
         )
+    }
+
+    /** Shows the row of the icon enlarged, so that the next touch can be a certain one. */
+    private suspend fun unnamedIconOutcome(req: ToolCallRequest, a11y: SkyPilotAccessibilityService, snap: ScreenSnapshot, el: UiElement, wanted: String): ToolCallOutcome {
+        val row = snap.elements.filter { it.isUnnamedIcon() && abs(it.normCenterY - el.normCenterY) < 30 }.sortedBy { it.normCenterX }
+        val picture = magnified(a11y, snap, 0, el.normCenterY - 35, 1000, el.normCenterY + 35) ?: capturePostActionFrame(snap)
+        return ToolCallOutcome(
+            callId = req.callId,
+            name = req.name,
+            isError = true,
+            inlineJpegBytes = picture,
+            resultJson = JSONObject()
+                .put("ok", false)
+                .put("error", "Nothing was touched: element id=${el.id} is an icon without a name" + (if (wanted.isEmpty()) "" else ", so nobody can tell whether it is '$wanted'") +
+                    ". The picture shows its row enlarged, with the x coordinates on top. Icons without a name in this row: " +
+                    row.joinToString { "x=${it.normCenterX}" } + ", all at y=${el.normCenterY}. Decide by the drawing which one you need (a paper clip attaches, a paper plane sends), then use tap(x, y).")
+                .put("screenshot_attached", picture != null)
+        )
+    }
+
+    /** A part of the screen at full sharpness. Null while something private is visible. */
+    private suspend fun magnified(a11y: SkyPilotAccessibilityService, snap: ScreenSnapshot, left: Int, top: Int, right: Int, bottom: Int): ByteArray? {
+        if (!unlockManager.isScreenOn() || isPrivacyShieldActive(a11y).first) return null
+        val bmp = withTimeoutOrNull(1_800L) { a11y.captureScreenSmart(onHudHideForCapture) } ?: return null
+        return try {
+            ScreenAnnotator.magnify(bmp, snap, left, top, right, bottom)
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    private suspend fun handleZoom(req: ToolCallRequest): ToolCallOutcome {
+        val a11y = SkyPilotAccessibilityService.instance ?: return errorOutcome(req, "Accessibility service is not enabled.")
+        val factor = req.arguments.optDouble("factor", 3.0).coerceIn(1.5, 6.0)
+        val half = (500 / factor).toInt()
+        val x = req.arguments.optInt("x", 500).coerceIn(half, 1000 - half)
+        val y = req.arguments.optInt("y", 500).coerceIn(half, 1000 - half)
+        val picture = magnified(a11y, a11y.extractSnapshot(), x - half, y - half, x + half, y + half) ?: return errorOutcome(req, "This part of the screen cannot be shown.")
+        onToolVisualFrameSent()
+        return okVisualOutcome(req, JSONObject().put("ok", true).put("shows", "x ${x - half}..${x + half}, y ${y - half}..${y + half}")
+            .put("note", "The numbers along the edges are the coordinates tap(x, y) takes.").put("screenshot_attached", true), picture)
     }
 
     /** Touching it anyway would press the floating window: a video once swallowed a "3" and an "=" of a calculation. */
@@ -1440,26 +1522,58 @@ class PhoneToolExecutor(
     }
 
     private suspend fun handleScroll(req: ToolCallRequest): ToolCallOutcome {
-        val dir = req.arguments.optString("direction", "down").lowercase()
-        val amount = req.arguments.optString("amount", "medium").lowercase()
-        val span = when (amount) {
-            "small" -> 260
-            "large" -> 620
-            else -> 440
-        }
+        val a11y = SkyPilotAccessibilityService.instance ?: return errorOutcome(req, "Accessibility service is not enabled.")
+        val said = "${req.arguments.optString("direction")} ${req.arguments.optString("amount")}".lowercase()
+        val dir = listOf("down", "up", "right", "left").firstOrNull { it in said }
+            ?: return errorOutcome(req, "direction must be one of: down, up, left, right. Nothing was scrolled.")
+        val large = "large" in said
+        val until = req.arguments.optString("until_text").trim()
+        val toEnd = req.arguments.optBoolean("to_end", false)
+        val searching = until.isNotEmpty() || toEnd
+        fun found() = until.isNotEmpty() && a11y.findElementsByText(until, exact = false).any { !it.editable }
+
+        val span = if (large || searching) 620 else if ("small" in said) 260 else 440
         val (x1, y1, x2, y2) = when (dir) {
             "down" -> Quad(500, 500 + span / 2, 500, 500 - span / 2)
             "up" -> Quad(500, 500 - span / 2, 500, 500 + span / 2)
             "right" -> Quad(500 + span / 2, 500, 500 - span / 2, 500)
-            "left" -> Quad(500 - span / 2, 500, 500 + span / 2, 500)
-            else -> Quad(500, 720, 500, 280)
+            else -> Quad(500 - span / 2, 500, 500 + span / 2, 500)
         }
-        val fake = ToolCallRequest(
-            req.callId,
-            "swipe",
-            JSONObject().put("x1", x1).put("y1", y1).put("x2", x2).put("y2", y2).put("duration_ms", 340)
+        var hash = a11y.extractSnapshot().structuralHash
+        var moved = false
+        var atEnd = false
+        var there = found()
+        var pages = 0
+        while (!there && !atEnd && pages < (if (searching) MAX_PAGES else 1)) {
+            pages++
+            // Whole pages go through the list itself. It has no momentum, and it knows when it has reached its end.
+            if (!((large || searching) && a11y.scrollPage(dir))) {
+                val (ax, ay) = a11y.normToPx(x1, y1)
+                val (bx, by) = a11y.normToPx(x2, y2)
+                if (prefs.aimReticleEnabled) onSwipeTrail(ax.toFloat(), ay.toFloat(), bx.toFloat(), by.toFloat())
+                a11y.dragPx(ax.toFloat(), ay.toFloat(), bx.toFloat(), by.toFloat())
+            }
+            a11y.settle(firstMs = 350L)
+            val now = a11y.extractSnapshot().structuralHash
+            if (now == hash) atEnd = true else moved = true
+            hash = now
+            there = found()
+        }
+        settleAndShoot(a11y)
+        val snap = a11y.extractSnapshot()
+        val picture = capturePostActionFrame(snap)
+        val payload = screenPayload(snap)
+        lastDeliveredSnap = snap
+        onStepRecorded(MissionStepSummary("scroll", AppStrings.stepSummaryLabel("scroll", dir, prefs.uiLanguage), verified = moved || there))
+        return okVisualOutcome(
+            req,
+            JSONObject().put("ok", true).put("screen_changed", moved).put("end_reached", atEnd)
+                .apply { if (until.isNotEmpty()) put("found", there) }
+                .apply { if (until.isNotEmpty() && !there) put("note", "'$until' did not appear ${if (atEnd) "up to the end in this direction" else "within $pages pages"}. Try the other direction, other words, or the app's own search.") }
+                .put("screenshot_attached", picture != null)
+                .put("screen_now", payload),
+            picture
         )
-        return handleSwipe(fake)
     }
 
     /**
@@ -1475,7 +1589,6 @@ class PhoneToolExecutor(
         val text = req.arguments.optString("text")
         val elementId = req.arguments.optInt("element_id", -1)
         val epoch = req.arguments.optLong("epoch", -1L).takeIf { it > 0L }
-        val clearFirst = req.arguments.optBoolean("clear_first", false)
         val submit = req.arguments.optBoolean("submit", false)
 
         val snap = a11y.getSnapshotByEpoch(epoch) ?: a11y.extractSnapshot()
@@ -1488,12 +1601,14 @@ class PhoneToolExecutor(
         } else {
             snap.elements.firstOrNull { it.focused && it.editable } ?: snap.elements.firstOrNull { it.editable }
         }
+        var aim: Pair<Int, Int>? = null
         if (elementId > 0 && field != null) {
             // Focusing taps the element. That is harmless on a text field but not on a button.
             if (!field.editable) {
                 enforceTapTargetConfirmation(req, field.primaryLabel(), field.viewId, a11y)?.let { return it }
             }
             val (cxPx, cyPx) = a11y.touchPoint(field) ?: return hiddenOutcome(req, a11y, field)
+            aim = cxPx to cyPx
             if (prefs.aimReticleEnabled) {
                 onPreTapAim(cxPx.toFloat(), cyPx.toFloat(), field.primaryLabel())
                 delay(prefs.pointerTravelMs)
@@ -1504,15 +1619,17 @@ class PhoneToolExecutor(
             for (i in 0 until 14) if (a11y.keyboardBounds() == null) delay(100) else break
         }
         if (submit) enforceSubmitConfirmation(req, field, a11y)?.let { return it }
+        // Whoever searches for something new never wants it glued to the last search.
+        val clearFirst = req.arguments.optBoolean("clear_first", false) || (field != null && searchFieldRegex.containsMatchIn("${field.hint} ${field.contentDesc} ${field.viewId.substringAfterLast('/')}"))
 
         // Levels 1 & 2 via AccessibilityService (never submits twice!)
         val typingAt = System.currentTimeMillis()
-        var typeRes = a11y.typeIntoFocusedField(text, clearFirst, submit)
+        var typeRes = a11y.typeIntoFocusedField(text, clearFirst, submit, aim)
         for (attempt in 1..2) {
             if (typeRes.ok || typeRes.fieldChanged || typeRes.fieldNow.isNotEmpty() || typeRes.submittedViaIme) break
             // Touching a search box often opens another page with the real one: it was not there yet a moment ago.
             delay(600)
-            typeRes = a11y.typeIntoFocusedField(text, clearFirst = true, submit)
+            typeRes = a11y.typeIntoFocusedField(text, clearFirst = true, submit, aim)
         }
         val typedAt = System.currentTimeMillis()
         var isSensitive = typeRes.isPassword || tappedIsPassword || focusedIsPassword || a11y.isFocusedFieldPassword()
@@ -1685,6 +1802,9 @@ class PhoneToolExecutor(
         val message = req.arguments.optString("message").trim()
         val autoTapSend = req.arguments.optBoolean("auto_tap_send", true)
         if (message.isEmpty()) return errorOutcome(req, "Missing message.")
+        if (context.packageManager.getLaunchIntentForPackage("com.whatsapp") == null) {
+            return errorOutcome(req, "WhatsApp is not installed on this phone, so nothing was sent. Use send_sms, or ask the user which app they mean.")
+        }
         val name = req.arguments.optString(ARG_TO_NAME)
         val digits = req.arguments.optString(ARG_TO_WHATSAPP)
         if (digits.length < 8) {
@@ -1869,6 +1989,7 @@ class PhoneToolExecutor(
         val dest = req.arguments.optString("destination").trim()
         val mode = req.arguments.optString("mode", "driving").lowercase()
         if (dest.isEmpty()) return errorOutcome(req, "Missing destination.")
+        if (Regex("^(https?://|www\\.)", RegexOption.IGNORE_CASE).containsMatchIn(dest)) return errorOutcome(req, "That is a web address, not a place. Use open_url.")
         val encoded = Uri.encode(dest)
         val uri = if (mode == "search") {
             Uri.parse("geo:0,0?q=$encoded")
@@ -1995,11 +2116,16 @@ class PhoneToolExecutor(
     private fun handleCalendarAdd(req: ToolCallRequest): ToolCallOutcome {
         val title = req.arguments.optString("title").trim()
         if (title.isEmpty()) return errorOutcome(req, "Missing event title.")
-        val startMs = req.arguments.optLong("start_epoch_ms", 0L).let {
-            if (it > 0L) it else System.currentTimeMillis() + 3_600_000L
+        val saidStart = req.arguments.optString("start").trim()
+        val startMs = when {
+            saidStart.isNotEmpty() -> LocalTime.parse(saidStart) ?: return errorOutcome(req, "start must look like 2026-03-31 14:30. Nothing was added.")
+            req.arguments.optLong("start_epoch_ms", 0L) > 0L -> req.arguments.optLong("start_epoch_ms")
+            else -> return errorOutcome(req, "Missing start, for example 2026-03-31 14:30. Nothing was added.")
         }
-        val durationMin = req.arguments.optInt("duration_minutes", 60).coerceIn(5, 1440)
-        val endMs = startMs + durationMin * 60_000L
+        val saidEnd = req.arguments.optString("end").trim()
+        val endMs = if (saidEnd.isNotEmpty()) LocalTime.parse(saidEnd)?.takeIf { it > startMs } ?: return errorOutcome(req, "end must look like 2026-03-31 15:30 and lie after start. Nothing was added.")
+        else startMs + req.arguments.optInt("duration_minutes", 60).coerceIn(5, 1440) * 60_000L
+        val readable = "${LocalTime.readable(startMs)} to ${LocalTime.readable(endMs)}"
         val location = req.arguments.optString("location")
         val description = req.arguments.optString("description")
 
@@ -2026,7 +2152,7 @@ class PhoneToolExecutor(
                                 verified = true
                             )
                         )
-                        return okOutcome(req, JSONObject().put("ok", true).put("verified", true).put("inserted_directly", true).put("calendar_id", calendarId).put("title", title))
+                        return okOutcome(req, JSONObject().put("ok", true).put("verified", true).put("inserted_directly", true).put("calendar_id", calendarId).put("title", title).put("saved_as", readable))
                     }
                 }
             } catch (_: Throwable) {}
@@ -2049,7 +2175,7 @@ class PhoneToolExecutor(
                 verified = true
             )
         )
-        return okOutcome(req, JSONObject().put("ok", true).put("verified", false).put("user_action_required", true).put("note", "Opened the calendar editor pre-filled. The event is not saved until Save is pressed.").put("title", title))
+        return okOutcome(req, JSONObject().put("ok", true).put("verified", false).put("user_action_required", true).put("note", "The calendar's editor is open with everything filled in, but the event is NOT saved yet. Compare the date and time with the request, then press Save (or the tick) once.").put("title", title).put("filled_in", readable))
     }
 
     private fun resolveWritableCalendarId(): Long? {
@@ -2110,7 +2236,8 @@ class PhoneToolExecutor(
             targetApp.contains("whats") || targetApp.contains("واتس") -> "com.whatsapp"
             targetApp.contains("tele") || targetApp.contains("تلغ") -> "org.telegram.messenger"
             targetApp.contains("gmail") || targetApp.contains("جيميل") -> "com.google.android.gm"
-            else -> null
+            targetApp.isBlank() -> null
+            else -> InstalledApps.launchable(context).filter { UiTreeExtractor.labelMatchScore(it.label, targetApp) >= 58 }.minByOrNull { it.label.length }?.packageName
         }
 
         val send = Intent(Intent.ACTION_SEND).apply {
@@ -2140,9 +2267,86 @@ class PhoneToolExecutor(
         return okOutcome(req, JSONObject().put("ok", true).put("verified", false).put("user_action_required", true).put("note", "Opened the share screen. Nothing is sent yet.").put("target_app", targetApp.ifBlank { "chooser" }))
     }
 
+    /** The file last picked in the system's picker, kept until another one is asked for. */
+    private var pickedFile: Triple<String, String, ByteArray>? = null
+
+    private suspend fun handleReadFile(req: ToolCallRequest): ToolCallOutcome {
+        val a11y = SkyPilotAccessibilityService.instance ?: return errorOutcome(req, "Accessibility service is not enabled.")
+        val wanted = req.arguments.optString("name").trim().substringAfterLast('/')
+        val waiting = ReadFileActivity.picked
+        val uri: Uri? = when {
+            pickedFile != null && (wanted.isEmpty() || pickedFile!!.first.equals(wanted, ignoreCase = true)) -> null
+            wanted.isEmpty() -> (if (waiting?.isCompleted == true) waiting.await() else null) ?: return errorOutcome(req, "Give the name of the file.")
+            else -> pickFile(a11y, wanted) ?: return visualError(
+                req, a11y, "'$wanted' is not in the folder the file picker opened. If the picker is still open, go to the right folder there (menu at the top left, or its search), " +
+                    "tap the file, and call read_file without a name: that gives you its contents. If the file does not exist, press back."
+            )
+        }
+        if (uri != null) {
+            ReadFileActivity.picked = null
+            pickedFile = withContext(Dispatchers.IO) { load(uri) } ?: return errorOutcome(req, "This file cannot be read, or it is larger than 12 MB.")
+        }
+        val (name, mime, bytes) = pickedFile!!
+        val question = req.arguments.optString("question").trim()
+        val contents = FileContents.read(name, mime, bytes, req.arguments.optString("inside"))
+        onStepRecorded(MissionStepSummary("read_file", AppStrings.stepSummaryLabel("read_file", name.take(24), prefs.uiLanguage), verified = true))
+        val answer = JSONObject().put("file", name)
+        if (contents.text != null) {
+            return okOutcome(req, answer.put("ok", true).put("verified", true).put("text", contents.text).apply {
+                contents.lines?.let { put("line_count", it) }
+                if (contents.note.isNotEmpty()) put("note", contents.note)
+            })
+        }
+        if (contents.note.isNotEmpty()) return errorOutcome(req, contents.note)
+        val (ok, words) = withContext(Dispatchers.IO) {
+            DocumentAnalyzer.analyzeBytes(prefs.apiKeyFor(com.skypilot.agent.config.AiProvider.GEMINI), bytes, mime, DocumentAnalyzer.exactly(question))
+        }
+        return if (ok) okOutcome(req, answer.put("ok", true).put("verified", true).put("answer", words)) else errorOutcome(req, "$words Open the file on the screen instead, read it page by page, and use zoom for small print.")
+    }
+
+    private suspend fun visualError(req: ToolCallRequest, a11y: SkyPilotAccessibilityService, message: String): ToolCallOutcome {
+        val snap = a11y.extractSnapshot()
+        val picture = capturePostActionFrame(snap)
+        lastDeliveredSnap = snap
+        return ToolCallOutcome(
+            callId = req.callId, name = req.name, isError = true, inlineJpegBytes = picture,
+            resultJson = JSONObject().put("ok", false).put("error", message).put("screenshot_attached", picture != null).put("screen_now", screenPayload(snap, diff = false))
+        )
+    }
+
+    /** Opens the system's file picker at Downloads and presses the file there, as the owner would. */
+    private suspend fun pickFile(a11y: SkyPilotAccessibilityService, wanted: String): Uri? {
+        val answer = kotlinx.coroutines.CompletableDeferred<Uri?>()
+        ReadFileActivity.picked = answer
+        context.startActivity(Intent(context, ReadFileActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+        for (i in 0 until 40) if (a11y.refreshTrueForegroundPackage().endsWith(".documentsui")) break else delay(100)
+        for (page in 0 until 12) {
+            a11y.settle(firstMs = 500L)
+            val row = a11y.findElementsByText(wanted, exact = false).filter { !it.editable }.minByOrNull { abs(it.primaryLabel().length - wanted.length) }
+            if (row != null) {
+                val (x, y) = a11y.touchPoint(row) ?: return null
+                a11y.tapPx(x.toFloat(), y.toFloat())
+                return withTimeoutOrNull(5_000L) { answer.await() }
+            }
+            if (!a11y.scrollPage("down")) return null
+        }
+        return null
+    }
+
+    private fun load(uri: Uri): Triple<String, String, ByteArray>? = try {
+        val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+            ?: uri.lastPathSegment.orEmpty().substringAfterLast('/')
+        val bytes = context.contentResolver.openInputStream(uri)?.use { DocumentAnalyzer.readBounded(it, FileContents.MAX_BYTES) }
+        bytes?.let { Triple(name, context.contentResolver.getType(uri).orEmpty(), it) }
+    } catch (e: java.io.IOException) {
+        null
+    } catch (e: SecurityException) {
+        null
+    }
+
     private fun handleReadDocument(req: ToolCallRequest): ToolCallOutcome {
         val uri = DocumentAnalyzer.lastSharedUri
-            ?: return errorOutcome(req, "No PDF or image has been shared to SkyPilot yet. Use Android's Share menu -> SkyPilot.")
+            ?: return errorOutcome(req, "Nothing has been shared to SkyPilot. To read a file that is on the phone call read_file with its name.")
         val question = req.arguments.optString("question").ifBlank {
             DocumentAnalyzer.defaultQuestionForLanguage(prefs.uiLanguage)
         }
@@ -2890,6 +3094,10 @@ class PhoneToolExecutor(
 
         private const val OWN_SCREEN_NOTE = "This is SkyPilot's own screen, not the app the user asked about, and its content stays hidden. Nothing is " +
             "blocked: open the app or page the task needs. If you were already there, you left it with one 'back' too many."
+        /** Screenfuls one call may scroll through, and the most text it brings back. */
+        private const val MAX_PAGES = 25
+        private const val MAX_PAGE_TEXT = 14_000
+        private val searchFieldRegex = Regex("search|url_bar|find|query|بحث|ابحث|recherch|rechercher|buscar|suche|搜索|查找", RegexOption.IGNORE_CASE)
         private const val NO_CONTACT_NOTE = "This searched only the names of contacts that have a phone number. Before you tell the user that the " +
             "contact does not exist, search in the Contacts app itself."
         private const val TAG = "PhoneToolExecutor"
@@ -2897,7 +3105,7 @@ class PhoneToolExecutor(
 
         /** What [UiTreeExtractor.labelMatchScore] gives a whole word inside a longer label. */
         private const val WHOLE_WORD = 88
-        private val READING_TOOLS = setOf("read_screen_text", "read_document", "read_notifications")
+        private val READING_TOOLS = setOf("read_screen_text", "read_document", "read_file", "read_notifications")
         private val SHIZUKU_ONLY_TOOLS = setOf("run_shell", "force_stop_app")
         private const val ARG_TO_NAME = "_to_name"
         private const val ARG_TO_NUMBER = "_to_number"
