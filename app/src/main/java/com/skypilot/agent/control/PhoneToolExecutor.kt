@@ -2290,10 +2290,11 @@ class PhoneToolExecutor(
 
         val a11y = SkyPilotAccessibilityService.instance
         val currentFg = a11y?.refreshTrueForegroundPackage().orEmpty()
-        if (currentFg.equals(pkg, ignoreCase = true)) {
-            val snap = a11y?.extractSnapshot()
-            val postJpeg = capturePostActionFrame(snap)
-            lastDeliveredSnap = snap
+        val open = a11y?.takeIf { currentFg.equals(pkg, ignoreCase = true) }?.extractSnapshot()
+        // An app that is just closing still counts as the one in front, but its screen can no longer be read.
+        if (open != null && open.packageName.equals(pkg, ignoreCase = true)) {
+            val postJpeg = capturePostActionFrame(open)
+            lastDeliveredSnap = open
             return okVisualOutcome(
                 req,
                 JSONObject()
@@ -2304,8 +2305,8 @@ class PhoneToolExecutor(
                     .put("package", pkg)
                     .apply { if (otherMatches.length() > 0) put("other_matches", otherMatches) }
                     .put("screenshot_attached", postJpeg != null)
-                    .putLeftoverInput(snap)
-                    .apply { if (snap != null) put("screen_now", screenPayload(snap, diff = false)) },
+                    .putLeftoverInput(open)
+                    .put("screen_now", screenPayload(open, diff = false)),
                 postJpeg
             )
         }
