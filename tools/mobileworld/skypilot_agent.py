@@ -13,6 +13,7 @@ import subprocess
 import threading
 import time
 
+import requests
 from loguru import logger
 
 from mobile_world.agents.base import BaseAgent
@@ -71,6 +72,18 @@ class SkyPilotAgent(BaseAgent):
                 return
             time.sleep(2)
         logger.error("Docker inside the container did not come back")
+
+    def wait_for_phone(self) -> None:
+        """The emulator freezes now and then. Without this, every task fails to start until it is back: once six in a row."""
+        for _ in range(4):
+            try:
+                # The benchmark's own health check restarts an unhealthy phone and answers when that is done.
+                if requests.get("http://localhost:6800/health", timeout=420).ok and "1" in self.sh("getprop sys.boot_completed", timeout=20):
+                    return
+            except (requests.RequestException, subprocess.TimeoutExpired) as e:
+                logger.warning(f"Waiting for the phone: {type(e).__name__}")
+            time.sleep(10)
+        logger.error("The phone did not come back")
 
     def adb(self, *args, timeout=90) -> str:
         done = subprocess.run(["docker", "exec", self.box, "adb", "-s", "emulator-5554", *args], capture_output=True, timeout=timeout)
@@ -217,4 +230,5 @@ class SkyPilotAgent(BaseAgent):
     def reset(self) -> None:
         """After a task and before the next one is prepared."""
         self.stop_log()
+        self.wait_for_phone()
         self.ensure_servers()

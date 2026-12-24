@@ -105,6 +105,9 @@ jobs:
             TASKS=$(sort ~/mw/all_tasks.txt | awk -v p="${PART%/*}" -v n="${PART#*/}" 'NR % n == p % n' | paste -sd, -)
           fi
           echo "$(echo "$TASKS" | tr , '\n' | wc -l) tasks"
+          # Why does the emulator freeze? Its last words, the memory and killed processes, every 20 s.
+          mkdir -p ~/mw/traj_logs
+          (while sleep 20; do echo "$(date -u +%T) $(free -m | awk 'NR==2{print "used",$3,"free",$7}') load $(cut -d' ' -f1 /proc/loadavg) $(sudo dmesg | grep -ciE 'out of memory|oom-kill') oom | $(docker exec "$BOX" sh -c 'tail -n 2 /var/log/emulator.log' 2>/dev/null | tr '\n' ' ' | cut -c1-300)"; done >> ~/mw/traj_logs/phone.log) &
           cd ~/mw && uv run mw eval --agent_type ./skypilot_agent.py --model_name "${{ matrix.model }}" --task "$TASKS" \
             --max_round 50 --step_wait_time 0.2 --auto-retry 0 --log_file_root traj_logs/skypilot || echo "eval ended with $?"
           [ ! -f stopped.txt ] || echo "::warning::Stopped early: $(cat stopped.txt)"
