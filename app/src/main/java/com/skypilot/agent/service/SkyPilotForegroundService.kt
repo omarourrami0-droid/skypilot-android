@@ -345,14 +345,14 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             onShowMe = { x, y, caption -> hud?.showMe(x, y, caption) },
             refusalFor = { tool -> taskDriver.refusal(tool, AgentStateStore.userSpokeAtMs) },
             taskWords = { taskDriver.title },
-            isReopened = { taskDriver.reopened },
+            isReopened = { taskDriver.claimedDone },
             onResultReported = { completed, text, blocker, screen ->
                 reportedResult = completed to text
                 TestTrace.said(if (completed) "RESULT" else "BLOCKED", text)
                 val canJudge = screen != null && canJudge()
                 // A wrong number must not even be said, so this check comes first; the one of the final screen runs while the result is spoken.
                 val recount = if (completed && blocker == null && canJudge() && taskDriver.mayRecount()) {
-                    answerChecker.objection(taskDriver.forJudge, text, toolExecutor.seenScreens.all())
+                    answerChecker.objection(taskDriver.forJudge, text, toolExecutor.seenScreens.all(), first = taskDriver.isFirstCount())
                 } else null
                 if (recount != null) recount.also { taskDriver.recounted() } else when (val reply = taskDriver.onReport(completed, blocker, hasJudge = canJudge || screen == null, nothingFound = toolExecutor.lastNothingFound, items = toolExecutor.lastItems)) {
                     is TaskDriver.Reply.NotYet -> {

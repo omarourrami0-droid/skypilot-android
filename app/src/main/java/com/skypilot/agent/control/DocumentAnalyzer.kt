@@ -28,7 +28,9 @@ object DocumentAnalyzer {
         "image/webp"
     )
 
-    private val client = SecureHttpClient.buildRestClient(allowLocalCleartext = false)
+    /** A long paper takes a model half a minute; longer than this nobody waits for one of them, or for all of them together. */
+    private const val TOTAL_MS = 40_000L
+    private val client by lazy { SecureHttpClient.buildRestClient(allowLocalCleartext = false).newBuilder().callTimeout(35, java.util.concurrent.TimeUnit.SECONDS).build() }
 
     @Volatile
     var lastSharedUri: Uri? = null
@@ -140,11 +142,14 @@ object DocumentAnalyzer {
                 )
             )
         )
+        bodyJson.put("generationConfig", JSONObject().put("thinkingConfig", JSONObject().put("thinkingLevel", "low")))
+        val deadline = System.currentTimeMillis() + TOTAL_MS
 
         // The 2.x models no longer answer new keys. In this order they were right and quick most often; a busy one is skipped.
         val models = com.skypilot.agent.live.HelperModels.rested()
         var lastErr = "Failed to analyze document."
         for (m in models) {
+            if (System.currentTimeMillis() > deadline) break
             val url = "https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent"
             val req = Request.Builder()
                 .url(url)
@@ -160,8 +165,7 @@ object DocumentAnalyzer {
                             ?.optJSONObject(0)
                             ?.optJSONObject("content")
                             ?.optJSONArray("parts")
-                            ?.optJSONObject(0)
-                            ?.optString("text")
+                            ?.let { parts -> (0 until parts.length()).mapNotNull { parts.optJSONObject(it) }.filterNot { it.optBoolean("thought") }.joinToString("") { it.optString("text") } }
                             .orEmpty()
                             .trim()
                         if (text.isNotEmpty()) return true to text

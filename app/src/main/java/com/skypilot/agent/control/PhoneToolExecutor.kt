@@ -91,7 +91,7 @@ class PhoneToolExecutor(
     private val onRequestConfirmation: suspend (title: String, summary: String, destructive: Boolean, toolName: String) -> FloatingHudController.ConfirmationOutcome,
     private val onStepRecorded: (MissionStepSummary) -> Unit,
     /** Returns null when the report is accepted, or what is still to be done. */
-    /** The words of the task, and whether it was opened again after a report. */
+    /** The words of the task, and whether a report has already said that it is done. */
     private val taskWords: () -> String = { "" },
     private val isReopened: () -> Boolean = { false },
     private val onResultReported: suspend (completed: Boolean, result: String, blocker: String?, screen: ByteArray?) -> String? = { _, _, _, _ -> null },

@@ -44,6 +44,12 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     private var askedForItems = false
     private var toldToReport = false
     private var askedToSearch = false
+    private var searchedAt = -1
+    private var objectionOpen = false
+
+    /** Once a report has said that everything is done, nothing may go out a second time without a look. */
+    var claimedDone = false
+        private set
 
     /** A check has opened the task again. What is on the screen may be finished work, so it is looked at before anything is touched. */
     var reopened = false
@@ -120,6 +126,9 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         askedForItems = false
         toldToReport = false
         askedToSearch = false
+        searchedAt = -1
+        objectionOpen = false
+        claimedDone = false
         reopened = false
         looked = true
         advices = 0
@@ -149,6 +158,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         if (tool in LOOKING_TOOLS && tool != "report_result" && tool != "update_plan") looked = true
         if (tool !in TOUCHING_TOOLS) return
         actions++
+        objectionOpen = false
         if (changedScreen) silentTurns = 0
         history.addLast("$tool${if (what.isEmpty()) "" else "(${what.take(60)})"}${if (changedScreen) "" else " (screen did not change)"}")
         while (history.size > 45) history.removeFirst()
@@ -230,7 +240,10 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
 
     /** [hasJudge]: an independent model will look at the final screen, so the working model does not have to doubt itself. */
     @Synchronized
-    fun onReport(completed: Boolean, blocker: String? = null, hasJudge: Boolean = false, nothingFound: Boolean = false, items: String = ""): Reply {
+    fun onReport(completed: Boolean, blocker: String? = null, hasJudge: Boolean = false, nothingFound: Boolean = false, items: String = ""): Reply =
+        judgeReport(completed, blocker, hasJudge, nothingFound, items).also { objectionOpen = it is Reply.NotYet }
+
+    private fun judgeReport(completed: Boolean, blocker: String?, hasJudge: Boolean, nothingFound: Boolean, items: String): Reply {
         if (closed || actions + reads == 0) return accept()
         if (!completed) {
             if (declined) return accept()
@@ -242,11 +255,13 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
             return Reply.NotYet(anotherWay())
         }
         if (blocker != null && blockers++ < MAX_BLOCKERS) return Reply.NotYet("Not finished: $blocker Do only that, then report again.")
-        if (nothingFound && !askedToSearch && !conditional.containsMatchIn(request)) {
+        claimedDone = true
+        if (nothingFound && !conditional.containsMatchIn(request) && (!askedToSearch || actions == searchedAt && emptyReports++ < MAX_EMPTY_REPORTS)) {
             askedToSearch = true
+            searchedAt = actions
             return Reply.NotYet(
                 "\"Nothing found\" needs a second look. Open the best result row even if its counter says 0, go to the end of the list, or try one other place or spelling. " +
-                    "If you have done exactly that already, report again now."
+                    "Do one of these now, and then report."
             )
         }
         if (everyOne.containsMatchIn(request) && !askedForItems && !allDone(items)) {
@@ -267,6 +282,9 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     }
 
     /** A question about numbers whose answer has not been sent back too often yet. */
+    @Synchronized
+    fun isFirstCount(): Boolean = recounts == 0
+
     @Synchronized
     fun mayRecount(): Boolean = !closed && actions + reads > 0 && recounts < MAX_RECOUNTS && AnswerChecker.isAboutNumbers(request)
 
@@ -315,6 +333,8 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
             return Next.GoOn("[Automatic check, not the user] You said you would do it, but nothing has happened on the phone yet: \"$request\". Do it now with your tools.")
         }
         if (isQuestion(reply) && !asksPermissionToContinue(reply)) return Next.Stop
+        // A report was just sent back, and instead of acting on it the model talks: that does not make it done.
+        if (objectionOpen) return goOn()
         // Said in passing instead of reported: nobody would have counted it again, or asked for another way.
         if (reply.isNotEmpty() && AnswerChecker.isAboutNumbers(request) && !toldToReport) {
             toldToReport = true

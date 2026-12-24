@@ -42,6 +42,8 @@ class AnswerCheckerTest {
         assertTrue(AnswerChecker.decide("5", listOf(eight, Finding(7.0, true, "x"), eight))!!.contains("gives 8"))
         assertNull("one of them agrees with the assistant", AnswerChecker.decide("8 أيام", listOf(eight, Finding(9.0, true, "x"))))
         assertNull(AnswerChecker.decide("5", emptyList()))
+        assertTrue("alone it is heard once, as a doubt", AnswerChecker.decide("5", listOf(eight), first = true)!!.contains("also if it is yours"))
+        assertNull(AnswerChecker.decide("8", listOf(eight), first = true))
     }
 
     @Test

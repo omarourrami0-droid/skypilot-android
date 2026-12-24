@@ -75,8 +75,21 @@ class LearnedFromLeadersTest {
     fun `nothing found is looked at twice, a question with if is not`() {
         val d = driver("Like the posts about dogs").apply { onAction("tap", true) }
         assertTrue(d.onReport(true, hasJudge = true, nothingFound = true) is Reply.NotYet)
+        assertTrue("nothing was done since", d.onReport(true, hasJudge = true, nothingFound = true) is Reply.NotYet)
+        d.onAction("tap", true)
         assertEquals(Reply.Accepted, d.onReport(true, hasJudge = true, nothingFound = true))
         assertEquals(Reply.Accepted, driver("Check if Anna wrote to me").apply { onAction("tap", true) }.onReport(true, hasJudge = true, nothingFound = true))
+    }
+
+    @Test
+    fun `talking after a report was sent back does not make it done`() {
+        val d = driver("Save all pictures of the post").apply { onAction("tap", true) }
+        assertFalse(d.claimedDone)
+        assertTrue(d.onReport(true, hasJudge = true) is Reply.NotYet)
+        assertTrue(d.claimedDone)
+        assertTrue(d.onIdle("I have saved the picture.") is TaskDriver.Next.GoOn)
+        d.onAction("tap", true)
+        assertEquals(TaskDriver.Next.CheckScreen, d.onIdle("I have saved the pictures."))
     }
 
     @Test

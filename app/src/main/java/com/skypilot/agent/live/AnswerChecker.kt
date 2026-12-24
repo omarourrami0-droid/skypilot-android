@@ -46,14 +46,14 @@ class SeenScreens(private val limit: Int = 12) {
 /**
  * Works out the answer to a question a second time, from the screens alone and without knowing what the assistant answered.
  * A fast voice model misjudges counts and sums: it once said 2 instead of 12 days. Other free models list the items, and the
- * arithmetic is done here, in code. They only object when two are against the answer or when something was never opened, so one wrong checker does no harm.
+ * arithmetic is done here, in code. Two of them against the answer, or something that was never opened, send it back; a single one is heard once and the assistant decides.
  */
 class AnswerChecker(private val apiKey: () -> String) {
     /** [value] is null when no number came out. */
     data class Finding(val value: Double?, val enough: Boolean, val how: String, val quick: Boolean = true)
 
     /** Null: no objection. Otherwise what the assistant has to do before its answer counts. */
-    suspend fun objection(question: String, claim: String, screens: List<Pair<String, ByteArray?>>): String? = withContext(Dispatchers.IO) {
+    suspend fun objection(question: String, claim: String, screens: List<Pair<String, ByteArray?>>, first: Boolean = true): String? = withContext(Dispatchers.IO) {
         if (screens.isEmpty() || numbersIn(claim).isEmpty()) return@withContext null
         val startedAt = System.currentTimeMillis()
         val findings = ArrayList<Finding>()
@@ -67,11 +67,11 @@ class AnswerChecker(private val apiKey: () -> String) {
                 val (who, finding) = answers.receive()
                 waiting.remove(who)
                 finding?.let { findings.add(it.copy(quick = who.quick)) }
-                if (settled(claim, findings) || (waiting.none { it.quick } && decide(claim, findings) != null)) break
+                if (settled(claim, findings) || (waiting.none { it.quick } && decide(claim, findings, first) != null && findings.size > 1)) break
             }
             asking.forEach { it.cancel() }
         }
-        decide(claim, findings).also {
+        decide(claim, findings, first).also {
             Log.i(TAG, "Answer check: ${findings.size} opinions ${findings.map { f -> f.value }} objection=${it != null} in ${System.currentTimeMillis() - startedAt}ms")
         }
     }
@@ -196,7 +196,7 @@ class AnswerChecker(private val apiKey: () -> String) {
         }
 
         /** One of the good counters who agrees settles the matter. Without that, two against the assistant are enough, even when they differ. */
-        fun decide(claim: String, findings: List<Finding>): String? {
+        fun decide(claim: String, findings: List<Finding>, first: Boolean = false): String? {
             val (with, against) = split(claim, findings)
             if (with.any { it.quick }) return null
             agreed(against)?.let {
@@ -209,6 +209,11 @@ class AnswerChecker(private val apiKey: () -> String) {
                     " Decide what exactly was asked for and in which unit, go through the items one by one, open whatever is unclear, and report the right answer."
             }
             if (with.isNotEmpty()) return null
+            // Often only one of them can answer, because the free allowance of the others is used up. It is heard once, as a doubt.
+            if (first && against.size == 1 && findings.none { !it.enough }) {
+                return "A second count from the same screens gives another number, ${plain(against[0].value!!)}: ${against[0].how}. One of the two is wrong. " +
+                    "Go through the items one by one on the screens, look at what differs, and report the right answer, also if it is yours."
+            }
             val unseen = findings.filterNot { it.enough }.map { it.how }.firstOrNull { it.isNotBlank() } ?: return null
             return "Your answer may be incomplete, not everything it depends on has been on the screen: $unseen Look at that now, then work the answer out again and report it."
         }
