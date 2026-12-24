@@ -28,7 +28,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - The controls of a task's film covered the buttons below it. A touch on the film now plays or pauses it, and a line moves through it.
 - A text message that was written but not sent counted as sent.
 - In one task the same message could be sent twice and the same alarm set several times.
-- Files could not be opened or selected in the system's Files app: such lists ignore the touches of an accessibility service, so SkyPilot now presses the row by its click action.
+- Files could not be opened or selected in the system's Files app: its list ignores the touches of an accessibility service, so SkyPilot now presses it by the click action.
 - A task started from SkyPilot's own screen could end at once with "blocked by the privacy shield".
 - Icons without a name are now marked as such, so that the model looks at the picture instead of guessing: it had taken Send for Attach.
 - SkyPilot never tries out user names or passwords it was not given.

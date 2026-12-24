@@ -478,28 +478,22 @@ class SkyPilotAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Presses a list row that let a touch pass without any reaction. Android marks the touches of an accessibility service as made
-     * by an unknown tool, and lists built on recyclerview-selection, such as the system's Files app, answer only to a finger or a
-     * mouse. They do answer to the click action. Nothing is pressed if the app noticed the touch in any way since [touchedAt]; only
-     * the Files app says "clicked" without doing anything, and there opening a file twice does no harm.
+     * The system's Files app ignores the touches of an accessibility service on its list: Android marks them as made by an unknown
+     * tool, and the list answers only to a finger or a mouse. It does answer to the click action, so there that is used instead.
      */
-    fun pressIgnoredRow(x: Int, y: Int, touchedAt: Long, longPress: Boolean): Boolean {
+    private fun pressInFilesApp(x: Int, y: Int, longPress: Boolean): Boolean {
+        val root = try { rootInActiveWindow } catch (_: Throwable) { null } ?: return false
+        if (root.packageName?.endsWith(".documentsui") != true) return false
         val rect = Rect()
-        val holds = { n: AccessibilityNodeInfo -> n.isVisibleToUser && rect.also { n.getBoundsInScreen(it) }.contains(x, y) }
-        var node = collectNonOverlayRoots().firstOrNull(holds) ?: return false
-        val files = node.packageName?.endsWith(".documentsui") == true
-        if (!files && (lastClickSeenAt >= touchedAt || lastChangeSeenAt >= touchedAt)) return false
-        while (true) node = (node.childCount - 1 downTo 0).firstNotNullOfOrNull { i -> node.getChild(i)?.takeIf(holds) } ?: break
-        val action = if (longPress) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
-        repeat(8) {
-            val parent = node.parent ?: return false
-            if (parent.className?.endsWith("RecyclerView") == true) {
-                return node.actionList.any { it.id == action } && node.performAction(action)
-            }
-            if (node.isClickable) return false // a button inside the row
-            node = parent
+        fun hit(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            if (!node.isVisibleToUser || !rect.also { node.getBoundsInScreen(it) }.contains(x, y)) return null
+            for (i in node.childCount - 1 downTo 0) node.getChild(i)?.let(::hit)?.let { return it } // what is drawn last lies on top
+            return node.takeIf { it.isClickable }
         }
-        return false
+        val target = hit(root)
+        val done = target?.performAction(if (longPress) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK) == true
+        Log.i("PhoneToolExecutor", "Files app: ${target?.className} at $x,$y pressed by action: $done")
+        return done
     }
 
     private fun collectNonOverlayRoots(packageFilter: String? = null): List<AccessibilityNodeInfo> {
@@ -758,6 +752,7 @@ class SkyPilotAccessibilityService : AccessibilityService() {
 
     suspend fun tapPx(x: Float, y: Float, durationMs: Long = 60L): Boolean {
         awaitWindowAtRest()
+        if (pressInFilesApp(x.toInt(), y.toInt(), longPress = durationMs >= 500L)) return true
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(30L, 4000L))
         return dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke).build())

@@ -927,7 +927,6 @@ class PhoneToolExecutor(
             delay(prefs.pointerTravelMs)
         }
 
-        val touchedAt = SystemClock.uptimeMillis()
         var ok = if (prefs.preferShizuku && ShizukuBridge.isReady() && !longPress) {
             a11y.pastOwnWindows { ShizukuBridge.tap(cx, cy) } || a11y.tapPx(cx.toFloat(), cy.toFloat())
         } else {
@@ -938,11 +937,6 @@ class PhoneToolExecutor(
         var afterSnap = a11y.extractSnapshot()
         var changed = afterSnap.structuralHash != snap.structuralHash
         var usedFallbackClick = false
-        if (ok && !changed && pressIfIgnored(a11y, cx, cy, touchedAt, longPress)) {
-            usedFallbackClick = true
-            afterSnap = a11y.extractSnapshot()
-            changed = afterSnap.structuralHash != snap.structuralHash
-        }
 
         // Only when the gesture itself failed: a slow screen looks unchanged, and a second tap could order or send twice.
         if (!ok && !longPress) {
@@ -1063,7 +1057,6 @@ class PhoneToolExecutor(
             delay(prefs.pointerTravelMs)
         }
 
-        val touchedAt = SystemClock.uptimeMillis()
         var ok = if (prefs.preferShizuku && ShizukuBridge.isReady() && !longPress) {
             a11y.pastOwnWindows { ShizukuBridge.tap(cx, cy) } || a11y.tapPx(cx.toFloat(), cy.toFloat())
         } else {
@@ -1074,11 +1067,6 @@ class PhoneToolExecutor(
         var afterSnap = a11y.extractSnapshot()
         var changed = afterSnap.structuralHash != beforeSnap.structuralHash
         var usedFallbackClick = false
-        if (ok && !changed && pressIfIgnored(a11y, cx, cy, touchedAt, longPress)) {
-            usedFallbackClick = true
-            afterSnap = a11y.extractSnapshot()
-            changed = afterSnap.structuralHash != beforeSnap.structuralHash
-        }
 
         if (!ok && !longPress) {
             if (a11y.performClickOnBounds(el.boundsPx, false)) {
@@ -1142,7 +1130,6 @@ class PhoneToolExecutor(
             delay(prefs.pointerTravelMs)
         }
 
-        val touchedAt = SystemClock.uptimeMillis()
         val ok = when {
             prefs.preferShizuku && ShizukuBridge.isReady() ->
                 a11y.pastOwnWindows { ShizukuBridge.tap(xPx, yPx) } || a11y.tapPx(xPx.toFloat(), yPx.toFloat())
@@ -1150,8 +1137,7 @@ class PhoneToolExecutor(
         }
 
         settleAndShoot(a11y)
-        var afterSnap = a11y.extractSnapshot()
-        if (ok && afterSnap.structuralHash == beforeHash && pressIfIgnored(a11y, xPx, yPx, touchedAt, false)) afterSnap = a11y.extractSnapshot()
+        val afterSnap = a11y.extractSnapshot()
         val changed = afterSnap.structuralHash != beforeHash
         val postJpeg = capturePostActionFrame(afterSnap)
         val payload = screenPayload(afterSnap)
@@ -1328,14 +1314,6 @@ class PhoneToolExecutor(
         )
     }
 
-    /** True when a list row had ignored the touch and was pressed by its click action instead. */
-    private suspend fun pressIfIgnored(a11y: SkyPilotAccessibilityService, x: Int, y: Int, touchedAt: Long, longPress: Boolean): Boolean {
-        if (!a11y.pressIgnoredRow(x, y, touchedAt, longPress)) return false
-        Log.i(TAG, "The list ignored the touch at $x,$y: pressed the row by its click action")
-        settleAndShoot(a11y)
-        return true
-    }
-
     private suspend fun handleLongPress(req: ToolCallRequest): ToolCallOutcome {
         val a11y = SkyPilotAccessibilityService.instance
             ?: return errorOutcome(req, "Accessibility service is not enabled.")
@@ -1349,10 +1327,8 @@ class PhoneToolExecutor(
             onPreTapAim(xPx.toFloat(), yPx.toFloat(), "")
             delay(prefs.pointerTravelMs)
         }
-        val touchedAt = SystemClock.uptimeMillis()
         val ok = a11y.tapPx(xPx.toFloat(), yPx.toFloat(), dur)
         settleAndShoot(a11y)
-        if (ok) pressIfIgnored(a11y, xPx, yPx, touchedAt, true)
         val after = a11y.extractSnapshot()
         val postJpeg = capturePostActionFrame(after)
         val payload = screenPayload(after)

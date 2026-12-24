@@ -40,14 +40,19 @@ def tool(name, **args):
 
 
 def files():
-    agent.sh("am force-stop com.google.android.documentsui")
+    agent.sh("am force-stop com.google.android.documentsui; am force-stop at.tomtasche.reader")
     tool("open_app", query="Files")
-    time.sleep(2)
 
 
-print("== a real finger on invoice.pdf"); files(); agent.sh("input tap 540 734"); time.sleep(3)
-print(agent.sh("dumpsys window | grep mCurrentFocus"), agent.adb("logcat", "-d", "-t", "12", "-s", "ActivityTaskManager:I")[-900:])
-agent.adb("logcat", "-c")
+def words():
+    """What the phone's own dump of the screen shows; taken last, because it switches accessibility services off for a moment."""
+    return re.findall(r'text="([^"]+)"', agent.sh("uiautomator dump /sdcard/w.xml >/dev/null 2>&1; cat /sdcard/w.xml"))[:14]
+
+
+print("== a real finger on invoice.pdf"); files(); agent.sh("input tap 540 734"); time.sleep(4)
+print(agent.sh("dumpsys window | grep mCurrentFocus"))
 for word, args in (("tap_text", {"text": "invoice.pdf"}), ("tap", {"x": 500, "y": 306}), ("tap_text", {"text": "28_report_Q4_2025.zip"}), ("long_press", {"x": 500, "y": 306})):
-    print(f"== {word} {args}"); files(); tool(word, **args)
-print(agent.adb("logcat", "-d", "-v", "time", "-s", "PhoneToolExecutor:I", "ActivityTaskManager:I", "AndroidRuntime:E")[-5000:])
+    print(f"== {word} {args}"); files(); said = tool(word, **args); time.sleep(2)
+    print("   AFTER:", agent.sh("dumpsys window | grep mCurrentFocus").strip(), "| file names in the answer:", re.findall(r'"label":"([^"]*(?:\\.txt|\\.pdf|selected)[^"]*)"', said)[:5])
+print(words())
+print(agent.adb("logcat", "-d", "-v", "time", "-s", "PhoneToolExecutor:I", "AndroidRuntime:E")[-3500:])
