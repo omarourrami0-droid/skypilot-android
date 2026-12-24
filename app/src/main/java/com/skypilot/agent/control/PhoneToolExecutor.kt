@@ -564,10 +564,19 @@ class PhoneToolExecutor(
     /** The screen a touch has led to, also when it comes late. */
     private suspend fun screenAfterTouch(a11y: SkyPilotAccessibilityService, beforeHash: Int, touchedAt: Long): ScreenSnapshot {
         settleAndShoot(a11y)
-        val soon = a11y.extractSnapshot()
-        if (soon.structuralHash != beforeHash || !a11y.awaitLateAnswer(touchedAt)) return soon
-        settleAndShoot(a11y)
-        return a11y.extractSnapshot()
+        var now = a11y.extractSnapshot()
+        if (now.structuralHash == beforeHash && a11y.awaitLateAnswer(touchedAt)) {
+            settleAndShoot(a11y)
+            now = a11y.extractSnapshot()
+        }
+        // One window has gone and the next has not drawn anything yet: a picture of that moment shows an empty screen.
+        var waits = 0
+        while (now.packageName == "unknown" && waits++ < 3) {
+            delay(200)
+            settleAndShoot(a11y)
+            now = a11y.extractSnapshot()
+        }
+        return now
     }
 
     /** Hands the early picture out once. One that is too old shows another moment, so it is thrown away. */
