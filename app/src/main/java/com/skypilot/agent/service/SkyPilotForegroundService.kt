@@ -21,6 +21,7 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.skypilot.agent.BuildConfig
 import com.skypilot.agent.MainActivity
 import com.skypilot.agent.R
 import com.skypilot.agent.SkyPilotApp
@@ -352,9 +353,9 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
                 val canJudge = screen != null && canJudge()
                 // A wrong number must not even be said, so this check comes first; the one of the final screen runs while the result is spoken.
                 val recount = if (completed && blocker == null && canJudge() && taskDriver.mayRecount()) {
-                    answerChecker.objection(taskDriver.forJudge, text, toolExecutor.seenScreens.all(), first = taskDriver.isFirstCount())
-                } else null
-                if (recount != null) recount.also { taskDriver.recounted() } else when (val reply = taskDriver.onReport(completed, blocker, hasJudge = canJudge || screen == null, nothingFound = toolExecutor.lastNothingFound, items = toolExecutor.lastItems)) {
+                    answerChecker.objection(taskDriver.forJudge, text, toolExecutor.seenScreens.all(), first = taskDriver.isFirstCount())?.also { taskDriver.recounted(text, it.agreed) }?.text
+                } else if (completed && blocker == null) taskDriver.contradictsCount(text) else null
+                if (recount != null) recount else when (val reply = taskDriver.onReport(completed, blocker, hasJudge = canJudge || screen == null, nothingFound = toolExecutor.lastNothingFound, items = toolExecutor.lastItems, atLogin = toolExecutor.lastAtLogin)) {
                     is TaskDriver.Reply.NotYet -> {
                         Log.i(TAG, "Report completed=$completed not accepted yet")
                         reply.instruction
@@ -1376,10 +1377,17 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
 
     private fun canJudge(): Boolean = sessionModel().provider == AiProvider.GEMINI && prefs.apiKeyFor(AiProvider.GEMINI).isNotBlank()
 
+    /** For the log. What the judge writes may hold the owner's data, so it is only written down in a test build. */
+    private fun ResultJudge.Verdict?.short(): String = when {
+        this == null -> "none"
+        done -> "done=true"
+        else -> "done=false $kind by $by" + if (BuildConfig.DEBUG) ": $missing" else ""
+    }
+
     /** Asks the independent judge once. Returns what is missing, or null when the task is over. */
     private suspend fun secondOpinion(claim: String, screen: ByteArray): String? {
         val verdict = resultJudge.judge(taskDriver.forJudge, claim, screen, taskDriver.allSteps.takeLast(2_400))
-        Log.i(TAG, "Second opinion: ${if (verdict == null) "none" else "done=${verdict.done}"}")
+        Log.i(TAG, "Second opinion: ${verdict.short()}")
         if (verdict == null || verdict.done || verdict.missing.isBlank()) return null
         val instruction = taskDriver.overrule(verdict.missing)
         if (instruction == null) reportedResult = false to verdict.missing
@@ -1397,13 +1405,21 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             val working = toolExecutor.lastWorking
             val counted = toolExecutor.lastItems
             val told = claim + (if (working.isEmpty()) "" else " (worked out like this: $working)") + (if (counted.isEmpty()) "" else " (items: $counted)")
-            val verdict = resultJudge.judge(taskDriver.forJudge, told, screen, taskDriver.allSteps.takeLast(2_400))
-            Log.i(TAG, "Check afterwards: ${if (verdict == null) "none" else "done=${verdict.done}"}")
+            val steps = taskDriver.allSteps.takeLast(2_400)
+            val verdict = resultJudge.judge(taskDriver.forJudge, told, screen, steps)
+            Log.i(TAG, "Check afterwards: ${verdict.short()}")
             if (verdict?.done == true && taskDriver.endedAt == ending) Log.i(TAG, "Way remembered: ${knownWays.learn(taskDriver.title)}")
             if (verdict == null || verdict.done || verdict.missing.isBlank()) return@launch
+            // The result is already being said, and most objections at this point were wrong. A doubt is no reason to touch finished work.
+            val stands = !verdict.onlyUnseen && (!verdict.needsSecondVoice || resultJudge.judge(taskDriver.forJudge, told, screen, steps, except = verdict.by)
+                .also { Log.i(TAG, "Another voice: ${it.short()}") }.let { it == null || !it.done && !it.onlyUnseen })
+            if (!stands) {
+                Log.i(TAG, "Task opened again: false")
+                return@launch
+            }
             // A new request replaces the old task; noise that is no request must not.
             if (halted.get() || taskDriver.endedAt != ending) return@launch
-            val instruction = taskDriver.overrule(verdict.missing)
+            val instruction = taskDriver.overrule(verdict.missing, afterReport = true)
             Log.i(TAG, "Task opened again: ${instruction != null}")
             instruction?.let { sendBackToWork(it) }
         }

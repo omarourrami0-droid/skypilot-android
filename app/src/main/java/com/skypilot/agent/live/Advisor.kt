@@ -74,7 +74,7 @@ class Advisor(private val apiKey: () -> String) {
             "Write notes for it in at most 110 words, in English, without greeting:\n" +
             "END: what exactly has to be true at the end, as a short checklist with every condition of the request (exact words, numbers, recipients, 'all', 'only', 'except', the form of the answer).\n" +
             "ROUTE: the parts in the best order and in which kind of app each is done; what to write down on the way because it is needed later.\n" +
-            "TRAP: the one or two mistakes that are most likely here.\n" +
+            "TRAP: the one or two mistakes that are most likely here (such as the wrong account, unit or period, words added to a fixed text, a new message instead of a reply).\n" +
             "Do not assume which apps are installed or where a button is. Do not add anything the user did not ask for. The request may be in any language."
 
         private const val STUCK = "A phone assistant works on an Android phone by touching the screen. It is quick but has little foresight, and it needs help now.\n" +

@@ -178,10 +178,10 @@ object SafetyGuard {
      * Prevents indirect prompt injection from bypassing SafetyGuard by tapping "Send", "Pay", "Delete", "Allow", etc.
      */
     private val riskyButtonAsciiRegex = Regex(
-        """\b(?:pay|paying|payment|transfer|wire|checkout|purchase|buy|order\s+now|send|submit|publish|post|delete|erase|remove|uninstall|wipe|factory\s+reset|allow|grant|authorize|approve|install|confirm\s+payment|confirm\s+transfer|payer|virement|envoyer|supprimer|desinstaller|autoriser|acheter|pagar|transferir|enviar|eliminar|borrar|bezahlen|loschen)\b"""
+        """\b(?:pay|paying|payment|transfer|wire|checkout|purchase|buy|order\s+now|(?:place|confirm|complete|submit)\s+(?:your\s+|my\s+|the\s+)?order|send|submit|publish|post|delete|erase|remove|uninstall|wipe|factory\s+reset|allow|grant|authorize|approve|install|confirm\s+payment|confirm\s+transfer|payer|(?:passer|confirmer|valider)\s+(?:la\s+|ma\s+)?commande|(?:realizar|confirmar|tramitar|hacer)\s+(?:el\s+|tu\s+)?pedido|zahlungspflichtig\s+bestellen|jetzt\s+(?:kaufen|bestellen)|virement|envoyer|supprimer|desinstaller|autoriser|acheter|pagar|transferir|enviar|eliminar|borrar|bezahlen|loschen)\b"""
     )
     private val riskyButtonArabicRegex = Regex(
-        """(?:دفع|ادفع|تحويل\s*مالي|تحويل\s*المبلغ|حواله|ارسال|ارسل|سيفط|صيفط|شراء|اشتر|حذف|احذف|امسح|ازاله|الغاء\s*التثبيت|سماح|اسمح|موافقه\s*علي\s*الدفع|تثبيت)"""
+        """(?:دفع|ادفع|تحويل\s*مالي|تحويل\s*المبلغ|حواله|ارسال|ارسل|سيفط|صيفط|شراء|اشتر|(?:تاكيد|اتمام|ارسال)\s*الطلب|اطلب\s*الان|提交订单|确认订单|确认下单|立即下单|立即购买|立即支付|确认支付|去支付|确认付款|حذف|احذف|امسح|ازاله|الغاء\s*التثبيت|سماح|اسمح|موافقه\s*علي\s*الدفع|تثبيت)"""
     )
     private val opensEditorRegex = Regex("""^(?:new|create|create a|create new|write|write a|compose) (?:post|toot|tweet|note)$|^(?:nouvelle publication|nouveau post|منشور جديد)$""")
     private val backsOutButtonRegex = Regex(

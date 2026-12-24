@@ -99,6 +99,10 @@ class SkyPilotAccessibilityService : AccessibilityService() {
     var lastSnapshot: ScreenSnapshot? = null
         private set
 
+    /** When [lastSnapshot] was begun, on the clock of [lastScreenChangeAtMs]. */
+    @Volatile
+    private var lastSnapshotAtMs = 0L
+
     /** When an app last said that one of its controls was pressed (uptime). Not every app says so. */
     @Volatile
     var lastClickSeenAt: Long = 0L
@@ -331,6 +335,7 @@ class SkyPilotAccessibilityService : AccessibilityService() {
     }
 
     fun extractSnapshot(includeOwnPackage: Boolean = false): ScreenSnapshot {
+        val startedAt = System.currentTimeMillis()
         refreshTrueForegroundPackage()
         val (w, h) = getScreenDimensions()
         val keyboard = keyboardBounds()
@@ -346,7 +351,49 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         val snap = if (keyboard == null) extracted else extracted.withoutCovered(keyboard)
         snapshotCache[snap.epoch] = snap
         lastSnapshot = snap
+        lastSnapshotAtMs = startedAt
         return snap
+    }
+
+    /** The screen as it is now: the last snapshot, if nothing has moved since it was taken. */
+    fun liveSnapshot(): ScreenSnapshot = lastSnapshot?.takeIf { lastScreenChangeAtMs < lastSnapshotAtMs } ?: extractSnapshot()
+
+    /**
+     * How long it is worth waiting for the app in front to draw its contents, or null when they are there. A browser shows its own bar
+     * at once and the page seconds later; a model that was handed the white page in between opened the address again and again.
+     */
+    fun emptyForNow(): Long? {
+        val root = try {
+            windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && !it.isInPictureInPictureMode }.maxByOrNull { it.layer }?.root
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+        if (root.packageName == packageName) return null
+        val height = getScreenDimensions().second
+        val rect = Rect()
+        var page = false
+        var pageWords = 0
+        var names = 0
+        var spinner = false
+        var looked = 0
+        fun walk(node: AccessibilityNodeInfo, depth: Int, inPage: Boolean) {
+            if (depth > 36 || pageWords >= 2 || names >= 40 || looked++ > 700 || !node.isVisibleToUser) return
+            node.getBoundsInScreen(rect)
+            val middle = rect.centerY()
+            val isPage = !inPage && node.className == "android.webkit.WebView" && rect.height() > height / 3
+            if (isPage) page = true
+            if (!isPage && (!node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank())) {
+                if (inPage) pageWords++ else if (middle in height * 9 / 100..height * 93 / 100) names++
+            }
+            if (!inPage && node.className == "android.widget.ProgressBar" && middle > height * 9 / 100) spinner = true
+            for (i in 0 until node.childCount) (try { node.getChild(i) } catch (_: IllegalStateException) { null })?.let { walk(it, depth + 1, inPage || isPage) }
+        }
+        walk(root, 0, false)
+        return when {
+            page -> if (pageWords > 0) null else PAGE_WAIT_MS
+            names == 0 || spinner && names <= 2 -> APP_WAIT_MS
+            else -> null
+        }
     }
 
     /** Small video windows that lie on top of everything else, by window id. */
@@ -1437,6 +1484,8 @@ class SkyPilotAccessibilityService : AccessibilityService() {
 
         /** The narrowest uncovered part of a button that is still worth touching. */
         private const val WINDOW_SLIDE_MS = 450L
+        private const val PAGE_WAIT_MS = 6_000L
+        private const val APP_WAIT_MS = 2_000L
         private const val MIN_FREE_STRIP_DP = 20f
 
         @Volatile

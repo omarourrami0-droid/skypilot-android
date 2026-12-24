@@ -59,6 +59,11 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     private var checkedAt = -1
     private var recounts = 0
     private var overruled = 0
+    private var openedAgain = 0
+    private var countedAt = -1
+    private var agreedCount: Pair<Double, String>? = null
+    private var lastClaim: List<Double> = emptyList()
+    private var claimDoubted = false
     private var lastMissing = ""
     private var nudges = 0
     private var silentTurns = 0
@@ -66,6 +71,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     private var startedAtMs = 0L
     private var hintedAt = 0
     private var declined = false
+    private var refusals = 0
     private val history = ArrayDeque<String>()
 
     /** The last steps, for the judge and after a lost connection. */
@@ -135,6 +141,11 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         checkedAt = -1
         recounts = 0
         overruled = 0
+        openedAgain = 0
+        countedAt = -1
+        agreedCount = null
+        lastClaim = emptyList()
+        claimDoubted = false
         lastMissing = ""
         nudges = 0
         silentTurns = 0
@@ -142,6 +153,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         startedAtMs = now()
         hintedAt = 0
         declined = false
+        refusals = 0
         if (!continues) history.clear()
         return continues
     }
@@ -238,21 +250,28 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         return "$actions of at most $MAX_ACTIONS steps used. The task is only: \"$request\". Take the shortest way, and report as soon as it is done."
     }
 
-    /** [hasJudge]: an independent model will look at the final screen, so the working model does not have to doubt itself. */
+    /**
+     * [hasJudge]: an independent model will look at the final screen, so the working model does not have to doubt itself.
+     * [atLogin]: the screen asks for a password. Only the user can go on there, so there is one other place to look, not a search.
+     */
     @Synchronized
-    fun onReport(completed: Boolean, blocker: String? = null, hasJudge: Boolean = false, nothingFound: Boolean = false, items: String = ""): Reply =
-        judgeReport(completed, blocker, hasJudge, nothingFound, items).also { objectionOpen = it is Reply.NotYet }
+    fun onReport(completed: Boolean, blocker: String? = null, hasJudge: Boolean = false, nothingFound: Boolean = false, items: String = "", atLogin: Boolean = false): Reply =
+        judgeReport(completed, blocker, hasJudge, nothingFound, items, atLogin).also { objectionOpen = it is Reply.NotYet }
 
-    private fun judgeReport(completed: Boolean, blocker: String?, hasJudge: Boolean, nothingFound: Boolean, items: String): Reply {
+    private fun judgeReport(completed: Boolean, blocker: String?, hasJudge: Boolean, nothingFound: Boolean, items: String, atLogin: Boolean): Reply {
         if (closed || actions + reads == 0) return accept()
         if (!completed) {
             if (declined) return accept()
             if (actions == actionsAtRefusal && emptyReports++ < MAX_EMPTY_REPORTS) {
                 return Reply.NotYet("You reported again without trying anything. First do something on the phone that you have not done in this task yet, then report.")
             }
-            if (otherWays++ >= MAX_OTHER_WAYS) return accept()
+            if (otherWays++ >= (if (atLogin) 1 else MAX_OTHER_WAYS)) return accept()
             actionsAtRefusal = actions
-            return Reply.NotYet(anotherWay())
+            return Reply.NotYet(
+                if (atLogin) "This page needs a login that only the user has, so do not search on here. One last look: can the same thing be done inside the app itself, where the user is signed in? " +
+                    "If so, do it there. If not, report completed=false again and say that you need the login."
+                else anotherWay()
+            )
         }
         if (blocker != null && blockers++ < MAX_BLOCKERS) return Reply.NotYet("Not finished: $blocker Do only that, then report again.")
         claimedDone = true
@@ -288,8 +307,31 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
     @Synchronized
     fun mayRecount(): Boolean = !closed && actions + reads > 0 && recounts < MAX_RECOUNTS && AnswerChecker.isAboutNumbers(request)
 
+    /** A second count has objected to [claim]. [agreed]: the number two counters found independently, and how. */
     @Synchronized
-    fun recounted() { recounts++ }
+    fun recounted(claim: String = "", agreed: Pair<Double, String>? = null) {
+        recounts++
+        countedAt = actions + reads
+        lastClaim = AnswerChecker.numbersIn(claim)
+        agreedCount = agreed
+        claimDoubted = false
+    }
+
+    /** After the last recount nobody counts again, but what is known by then stays known. Objects once. */
+    @Synchronized
+    fun contradictsCount(claim: String): String? {
+        if (closed || recounts < MAX_RECOUNTS || claimDoubted) return null
+        val said = AnswerChecker.numbersIn(claim)
+        if (said.isEmpty()) return null
+        agreedCount?.let { (value, how) ->
+            if (said.any { AnswerChecker.same(it, value) }) return null
+            claimDoubted = true
+            return "Two counts agreed on ${AnswerChecker.plain(value)}: $how. You now say something else. Work it out once more, item by item, in working, and report the right number."
+        }
+        if (said != lastClaim || actions + reads != countedAt) return null
+        claimDoubted = true
+        return "You reported the same number again without looking at anything. First look at what was missing (open the entries, scroll on), then work it out again and report it."
+    }
 
     /** "3 of 3", "5/5" or a list without numbers: the report has thought about it. "2 of 5" has not finished. */
     private fun allDone(items: String): Boolean {
@@ -307,12 +349,16 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         return Reply.Accepted
     }
 
-    /** The judge sees something missing. Null when it has to give way: it objected twice, or repeats itself after a correction. */
+    /**
+     * The judge sees something missing. Null when it has to give way: it has objected often enough, or repeats itself after a correction.
+     * A task that merely stopped is often unfinished, so two objections count. One reported as done ([afterReport]) is opened again only
+     * once: most of the time the work was finished, and the second round sent, posted or ticked things twice.
+     */
     @Synchronized
-    fun overrule(missing: String): String? {
+    fun overrule(missing: String, afterReport: Boolean = false): String? {
         val same = missing.trim().equals(lastMissing, ignoreCase = true)
-        if (overruled >= MAX_OVERRULES || same) return null
-        overruled++
+        if (same || (if (afterReport) openedAgain >= 1 else overruled >= MAX_OVERRULES)) return null
+        if (afterReport) openedAgain++ else overruled++
         reopened = true
         looked = false
         lastMissing = missing.trim()
@@ -320,7 +366,9 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         finishedAtMs = 0L
         return "Not finished yet. The user asked: \"$request\". On the screen this is still missing: \"$missing\". " +
             "First only look: it may be there already, then report again at once. Otherwise do only what is missing, then call report_result. " +
-            "Never undo, repeat or send again anything that has been done."
+            "Never undo, repeat or send again anything that has been done." +
+            history.filter { it.substringBefore('(') in LASTING_TOOLS && !it.contains("failed") && !it.contains("not saved yet") }
+                .let { if (it.isEmpty()) "" else " Already done, whatever this screen shows: ${it.takeLast(6).joinToString("; ")}." }
     }
 
     @Synchronized
@@ -328,6 +376,8 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         if (closed || declined) return Next.Stop
         val reply = lastReply.trim()
         if (actions == 0) {
+            // A file was read and the answer only spoken: nobody has counted it a second time.
+            if (reads > 0 && reply.isNotEmpty() && !isQuestion(reply) && AnswerChecker.isAboutNumbers(request) && !toldToReport) return inWordsOnly()
             // "Sure, I will open it" and then nothing: one reminder to really do it.
             if (!isPromise(reply) || promises++ > 0) return Next.Stop
             return Next.GoOn("[Automatic check, not the user] You said you would do it, but nothing has happened on the phone yet: \"$request\". Do it now with your tools.")
@@ -336,9 +386,13 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         // A report was just sent back, and instead of acting on it the model talks: that does not make it done.
         if (objectionOpen) return goOn()
         // Said in passing instead of reported: nobody would have counted it again, or asked for another way.
-        if (reply.isNotEmpty() && AnswerChecker.isAboutNumbers(request) && !toldToReport) {
-            toldToReport = true
-            return Next.GoOn("[Automatic check, not the user] You gave your answer in words only. Call report_result now, with every counted item in working and just the answer in result.")
+        if (reply.isNotEmpty() && AnswerChecker.isAboutNumbers(request) && !toldToReport) return inWordsOnly()
+        // A canned sentence of the model, not an answer: it comes when a long text is to be repeated word for word.
+        if (cannedRefusal.containsMatchIn(reply) && refusals++ < MAX_REFUSALS) {
+            return Next.GoOn(
+                "[Automatic check, not the user] That was an automatic sentence, not a result; the task is allowed and still open: \"$request\". Look at the screen and take the next small step. " +
+                    "If a long text has to be written, do it in parts: one or two sentences for each type_text call, with clear_first=false after the first part."
+            )
         }
         if (givesUp.containsMatchIn(reply) && otherWays < MAX_OTHER_WAYS) {
             otherWays++
@@ -347,6 +401,11 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         }
         if (reply.isNotEmpty() && !isPromise(reply) && !isQuestion(reply)) return Next.CheckScreen
         return goOn()
+    }
+
+    private fun inWordsOnly(): Next {
+        toldToReport = true
+        return Next.GoOn("[Automatic check, not the user] You gave your answer in words only. Call report_result now, with every counted item in working and just the answer in result.")
     }
 
     /** One more push, as long as pushing still helps. */
@@ -372,6 +431,11 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         private const val MAX_RECOUNTS = 2
         private const val MAX_EMPTY_REPORTS = 2
         private const val MAX_STALLS = 2
+        private const val MAX_REFUSALS = 2
+        private val cannedRefusal = Regex("\\b(?:just|only) an? (?:large )?language model\\b|\\bas an? (?:ai )?language model\\b|مجرد نموذج لغوي|qu'un modèle de langage", RegexOption.IGNORE_CASE)
+
+        /** What these did stays done, although the next screen rarely shows it. */
+        private val LASTING_TOOLS = setOf("send_sms", "whatsapp_send", "reply_notification", "calendar_add")
         private val givesUp = Regex(
             "\\b(?:unable to|can(?:no|')t|could(?: not|n't)|not able to|failed to|impossible|no way to|je ne peux pas|je n'ai pas pu|impossible de|no puedo|no pude)\\b|" +
                 "لا أستطيع|لم أستطع|لا يمكنني|لم أتمكن|ماقدرتش|ما قدرتش|مقدرتش|تعذر|无法|不能",

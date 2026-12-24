@@ -27,6 +27,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.skypilot.agent.BuildConfig
 import com.skypilot.agent.MainActivity
+import com.skypilot.agent.accessibility.LiveTarget
 import com.skypilot.agent.accessibility.ScreenAnnotator
 import com.skypilot.agent.accessibility.ScreenSnapshot
 import com.skypilot.agent.accessibility.SkyPilotAccessibilityService
@@ -358,6 +359,7 @@ class PhoneToolExecutor(
             if (skillGiven.add(app)) skills.filter { it.app == app }.takeIf { it.isNotEmpty() }?.let { found ->
                 outcome.resultJson.put("skill", "How this app works, from the owner's skills. Advice only, it changes no rule:\n" + found.joinToString("\n") { it.text })
             }
+            if (app.endsWith(".documentsui") && skillGiven.add("the files app")) outcome.resultJson.put("how_this_app_works", FILES_APP)
         }
         remember(request.name, outcome)
         outcome.inlineJpegBytes?.let { jpeg -> synchronized(lastPictures) { lastPictures.addLast(jpeg); while (lastPictures.size > 3) lastPictures.removeFirst() } }
@@ -635,6 +637,32 @@ class PhoneToolExecutor(
         return now
     }
 
+    /** Waits while an opened app or page is still empty. False when it is empty even then. */
+    private suspend fun awaitContents(a11y: SkyPilotAccessibilityService, mostMs: Long = Long.MAX_VALUE): Boolean {
+        val from = SystemClock.uptimeMillis()
+        var waited = false
+        while (true) {
+            val worth = a11y.emptyForNow() ?: break
+            if (SystemClock.uptimeMillis() - from >= minOf(worth, mostMs)) return false
+            waited = true
+            delay(200)
+        }
+        if (waited) delay(300) // the first words are there, the rest of the page follows
+        return true
+    }
+
+    private fun JSONObject.putLoading(drawn: Boolean): JSONObject =
+        if (drawn) this else put("still_loading", true).put("next", "It is open but still empty. Use wait_seconds or look again; do not open it a second time.")
+
+    /** What a touch has switched. A model does not see a small star change, and pressed it again. */
+    private fun JSONObject.putSwitched(before: UiElement, after: ScreenSnapshot): JSONObject {
+        val now = LiveTarget.sameControl(before, after.elements) ?: return this
+        if (now.selected != before.selected) put("now_selected", now.selected)
+        if (now.checked != before.checked && now.checked != null) put("now_checked", now.checked)
+        if (before.selected && !now.selected || before.checked == true && now.checked == false) put("switched", "This was on before and is off now.")
+        return this
+    }
+
     /** Hands the early picture out once. One that is too old shows another moment, so it is thrown away. */
     private suspend fun takeEarlyShot(maxAgeMs: Long = 450L): android.graphics.Bitmap? {
         val (at, shot) = earlyShot ?: return null
@@ -823,8 +851,10 @@ class PhoneToolExecutor(
         }
         var fullText = a11y.readFullScreenText()
         var complete: Boolean? = null
+        var place = ""
         if (req.arguments.optBoolean("whole_page", false)) {
             val until = SystemClock.uptimeMillis() + WHOLE_PAGE_MS
+            val newestLast = a11y.moreAboveAndBelow() == (true to false)
             // To the beginning first: a chat opens at its newest message. Only through the list itself, since pulling a page down reloads it.
             var ups = 0
             while (ups < 15 && SystemClock.uptimeMillis() < until && a11y.moreAboveAndBelow()?.first == true && a11y.scrollPage("up")) {
@@ -852,6 +882,23 @@ class PhoneToolExecutor(
             }
             fullText = page.text(MAX_PAGE_TEXT)
             complete = fromStart && toEnd && fullText.length < MAX_PAGE_TEXT
+            // Left at its end, the first "More options" on the screen belonged to another post than the one just read about.
+            if (toEnd && !newestLast && a11y.moreAboveAndBelow()?.first == true) {
+                val back = SystemClock.uptimeMillis() + WAY_BACK_MS
+                while (SystemClock.uptimeMillis() < back && a11y.moreAboveAndBelow()?.first == true) {
+                    if (!a11y.scrollPage("up")) break
+                    delay(80)
+                }
+                a11y.settle(firstMs = 200L)
+            }
+            place = a11y.moreAboveAndBelow().let { m ->
+                when {
+                    m == null -> ""
+                    !m.first -> "at its beginning"
+                    !m.second -> "at its end; scroll up before touching anything you read further up"
+                    else -> "somewhere in the middle; scroll to what you want to touch"
+                }
+            }
         }
         onStepRecorded(
             MissionStepSummary(
@@ -860,7 +907,10 @@ class PhoneToolExecutor(
                 verified = fullText.isNotEmpty()
             )
         )
-        return okOutcome(
+        val snap = if (complete == null) null else a11y.extractSnapshot()
+        val picture = snap?.let { capturePostActionFrame(it) }
+        if (snap != null) lastDeliveredSnap = snap
+        return okVisualOutcome(
             req,
             JSONObject()
                 .put("ok", true)
@@ -871,7 +921,10 @@ class PhoneToolExecutor(
                     if (complete != null) put("complete", complete)
                     if (complete == false) put("note", "This is not everything: the page is longer than what could be read in one go.")
                     if (complete == null && a11y.moreAboveAndBelow()?.let { it.first || it.second } == true) put("note", "This is only what is visible, there is more above or below. whole_page=true reads all of it in one step.")
-                }
+                    if (place.isNotEmpty()) put("the_list_stands_now", place)
+                    if (snap != null) put("screenshot_attached", picture != null).put("screen_now", screenPayload(snap, diff = false))
+                },
+            picture
         )
     }
 
@@ -907,6 +960,10 @@ class PhoneToolExecutor(
     var lastNothingFound = false
         private set
 
+    /** The last report was made on a page that asks for a password. */
+    var lastAtLogin = false
+        private set
+
     private suspend fun handleReportResult(req: ToolCallRequest): ToolCallOutcome {
         lastItems = req.arguments.optString("items").trim().take(300)
         lastNothingFound = req.arguments.optBoolean("nothing_found", false)
@@ -915,13 +972,14 @@ class PhoneToolExecutor(
         val snap = SkyPilotAccessibilityService.instance?.extractSnapshot()
         val jpeg = capturePostActionFrame(snap)
         lastDeliveredSnap = snap
+        lastAtLogin = snap?.elements?.any { it.isPassword && it.editable } == true
         // Ending on SkyPilot's own screen after working in another app is always an accident, usually one "back" too many.
         val leftForOwnScreen = workedElsewhere && isPrivacyShieldActive(SkyPilotAccessibilityService.instance).second == context.packageName
         val untyped = untypedText?.takeIf { want -> snap?.elements?.none { TypedText.compare(it.text, want) == TypedText.Match.EXACT } == true }
         val unsent = unsentText?.takeIf { TypedText.compare(snap?.typedInput().orEmpty(), it) == TypedText.Match.EXACT }
         val missing = onResultReported(
             req.arguments.optBoolean("completed", false),
-            req.arguments.optString("result").trim().take(300),
+            bareNumber(req.arguments.optString("result").trim().take(300)),
             unsent?.let { "The text \"${it.take(60)}\" is still in the input field, so it was not sent. Tap the app's send button once." }
                 ?: untyped?.let { "The text \"${it.take(60)}\" was never written: typing it failed. Call type_text again with clear_first=true and look at field_now." }
                 ?: OWN_SCREEN_NOTE.takeIf { leftForOwnScreen },
@@ -950,18 +1008,19 @@ class PhoneToolExecutor(
 
     /**
      * Two mistakes that cannot be taken back once a message is out: a date in the wrong year, and the same message a second time after a
-     * check has opened the task again. Each is stopped once; whoever means it calls again.
+     * check has opened the task again. Each is stopped once; whoever means it calls again. A form has several fields: there one warning
+     * for all of them is enough, because a mail once went out half empty after each field had been refused.
      */
-    private fun holdBack(text: String, verb: String, where: String): String? {
+    private fun holdBack(text: String, verb: String, where: String, inForm: Boolean = false): String? {
         val words = text.trim().lowercase()
         if (words.length < 8) return null
-        val year = java.time.LocalDate.now().year
-        val odd = Regex("\\b(20\\d\\d)[-/.]\\d{1,2}[-/.]\\d{1,2}\\b").findAll(words).map { it.groupValues[1].toInt() }.firstOrNull { it > year && it.toString() !in taskWords() }
+        val today = java.time.LocalDate.now()
+        val odd = farDate(words, today, taskWords())
         if (odd != null && doubted.add("year $words")) {
-            return "Nothing was $verb. The text says $odd, but today is ${java.time.LocalDate.now()} and the request does not name $odd. Correct the year, or do it again unchanged if $odd is really meant."
+            return "Nothing was $verb. The text says $odd, but today is $today and the request does not name ${odd.year}. Correct the year, or do it again unchanged if ${odd.year} is really meant."
         }
         val key = "$words|$where"
-        if (isReopened() && key in writtenOnce && doubted.add("again $key")) {
+        if (isReopened() && key in writtenOnce && doubted.add(if (inForm) "again in a form" else "again $key")) {
             return "Nothing was $verb. You wrote exactly this before in this task. Look whether it has gone out (the chat, the Sent folder): then it is done, report it. Only if it really did not arrive, do it again."
         }
         writtenOnce.add(key)
@@ -996,35 +1055,38 @@ class PhoneToolExecutor(
 
         val requestedEpoch = req.arguments.optLong("epoch", -1L).takeIf { it > 0L }
         val expectedLabel = req.arguments.optString("expected_label").trim()
-        val snap = a11y.getSnapshotByEpoch(requestedEpoch) ?: a11y.extractSnapshot()
+        val read = a11y.getSnapshotByEpoch(requestedEpoch) ?: a11y.extractSnapshot()
         // The same number means another element on another screen; only a label can still identify it.
-        if (requestedEpoch != null && snap.epoch != requestedEpoch && expectedLabel.isEmpty()) {
+        if (requestedEpoch != null && read.epoch != requestedEpoch && expectedLabel.isEmpty()) {
             return staleScreenOutcome(req, a11y, requestedEpoch)
         }
 
         val id = req.arguments.optInt("id", -1)
         val longPress = req.arguments.optBoolean("long_press", false)
-        var el = snap.elements.firstOrNull { it.id == id }
+        // The number was read from one screen, the touch lands on another: what is there now decides, and is what the owner is asked about.
+        val snap = a11y.liveSnapshot()
+        val numbered = read.elements.firstOrNull { it.id == id }
+        var el = if (snap === read) numbered else numbered?.let { LiveTarget.pick(read.elements, snap.elements, it) }
         var autoRecoveredByLabel = false
         var driftedOriginalLabel = ""
 
         // Several icons without a name side by side: the number alone once sent a mail five times instead of attaching a file to it.
-        if (el != null && el.isUnnamedIcon() && expectedLabel.none { it.isLetterOrDigit() }) return unnamedIconOutcome(req, a11y, snap, el, "")
+        if (el != null && el.isUnnamedIcon() && expectedLabel.none { it.isLetterOrDigit() } && iconsBeside(snap, el).size > 1) return unnamedIconOutcome(req, a11y, snap, el, "")
 
         // Verify expected_label against the element at `id`; if IDs shifted, auto-heal via live tree!
         if (expectedLabel.isNotEmpty()) {
-            val actualMatchesExpected = el != null && (
-                UiTreeExtractor.labelMatchScore(el.primaryLabel(), expectedLabel) > 0 ||
-                    UiTreeExtractor.labelMatchScore(el.contentDesc, expectedLabel) > 0 ||
-                    UiTreeExtractor.labelMatchScore(el.text, expectedLabel) > 0 ||
-                    UiTreeExtractor.labelMatchScore(expectedLabel, el.primaryLabel()) > 0
+            val actualMatchesExpected = numbered != null && (
+                UiTreeExtractor.labelMatchScore(numbered.primaryLabel(), expectedLabel) > 0 ||
+                    UiTreeExtractor.labelMatchScore(numbered.contentDesc, expectedLabel) > 0 ||
+                    UiTreeExtractor.labelMatchScore(numbered.text, expectedLabel) > 0 ||
+                    UiTreeExtractor.labelMatchScore(expectedLabel, numbered.primaryLabel()) > 0
                 )
             if (!actualMatchesExpected) {
-                driftedOriginalLabel = el?.primaryLabel().orEmpty()
+                driftedOriginalLabel = numbered?.primaryLabel().orEmpty()
                 val liveMatches = a11y.findElementsByText(expectedLabel, exact = false)
-                val numbered = el
-                val inside = numbered != null && numbered.clickable && !numbered.editable && liveMatches.any {
-                    !it.editable && numbered.boundsPx.contains(it.boundsPx.centerX(), it.boundsPx.centerY())
+                val there = el
+                val inside = there != null && there.clickable && !there.editable && liveMatches.any {
+                    !it.editable && there.boundsPx.contains(it.boundsPx.centerX(), it.boundsPx.centerY())
                 }
                 if (inside) {
                     // The number was right: the words belong to something inside that row.
@@ -1032,8 +1094,8 @@ class PhoneToolExecutor(
                     el = liveMatches.first()
                     autoRecoveredByLabel = true
                     Log.i(TAG, "tap_element id=$id drifted ('$driftedOriginalLabel' != '$expectedLabel'); auto-recovered -> '${el.primaryLabel()}'")
-                } else if (numbered?.isUnnamedIcon() == true) {
-                    return unnamedIconOutcome(req, a11y, snap, numbered, expectedLabel)
+                } else if (there?.isUnnamedIcon() == true) {
+                    return unnamedIconOutcome(req, a11y, snap, there, expectedLabel)
                 } else {
                     val freshSnap = a11y.extractSnapshot()
                     val freshJpeg = capturePostActionFrame(freshSnap)
@@ -1053,6 +1115,7 @@ class PhoneToolExecutor(
             }
         }
 
+        if (el == null && numbered != null) return staleScreenOutcome(req, a11y, read.epoch, numbered.primaryLabel())
         if (el == null) {
             val freshSnap = a11y.extractSnapshot()
             val freshJpeg = capturePostActionFrame(freshSnap)
@@ -1126,6 +1189,8 @@ class PhoneToolExecutor(
                 .put("tapped_id", id)
                 .put("used_epoch", snap.epoch)
                 .put("label", el.primaryLabel())
+                .put("touched", el.primaryLabel().take(60))
+                .putSwitched(el, afterSnap)
                 .put("auto_recovered_by_label", autoRecoveredByLabel)
                 .apply { if (autoRecoveredByLabel && driftedOriginalLabel.isNotEmpty()) put("drifted_id_label", driftedOriginalLabel) }
                 .put("used_fallback_click", usedFallbackClick)
@@ -1137,8 +1202,10 @@ class PhoneToolExecutor(
     }
 
     /** Shows the row of the icon enlarged, so that the next touch can be a certain one. */
+    private fun iconsBeside(snap: ScreenSnapshot, el: UiElement) = snap.elements.filter { it.isUnnamedIcon() && abs(it.normCenterY - el.normCenterY) < 30 }.sortedBy { it.normCenterX }
+
     private suspend fun unnamedIconOutcome(req: ToolCallRequest, a11y: SkyPilotAccessibilityService, snap: ScreenSnapshot, el: UiElement, wanted: String): ToolCallOutcome {
-        val row = snap.elements.filter { it.isUnnamedIcon() && abs(it.normCenterY - el.normCenterY) < 30 }.sortedBy { it.normCenterX }
+        val row = iconsBeside(snap, el)
         val picture = magnified(a11y, snap, 0, el.normCenterY - 35, 1000, el.normCenterY + 35) ?: capturePostActionFrame(snap)
         return ToolCallOutcome(
             callId = req.callId,
@@ -1195,7 +1262,7 @@ class PhoneToolExecutor(
         )
     }
 
-    private suspend fun staleScreenOutcome(req: ToolCallRequest, a11y: SkyPilotAccessibilityService, epoch: Long): ToolCallOutcome {
+    private suspend fun staleScreenOutcome(req: ToolCallRequest, a11y: SkyPilotAccessibilityService, epoch: Long, gone: String = ""): ToolCallOutcome {
         val fresh = a11y.extractSnapshot()
         val jpeg = capturePostActionFrame(fresh)
         lastDeliveredSnap = fresh
@@ -1206,7 +1273,8 @@ class PhoneToolExecutor(
             inlineJpegBytes = jpeg,
             resultJson = JSONObject()
                 .put("ok", false)
-                .put("error", "Screen epoch $epoch is too old, so nothing was done. Choose the element again from screen_now.")
+                .put("error", if (gone.isEmpty()) "Screen epoch $epoch is too old, so nothing was done. Choose the element again from screen_now."
+                    else "Nothing was touched: '${gone.take(60)}' belongs to an earlier screen (epoch $epoch) and is not there any more. Look at screen_now; perhaps what you wanted has already happened.")
                 .put("screenshot_attached", jpeg != null)
                 .put("screen_now", screenPayload(fresh, diff = false))
         )
@@ -1242,7 +1310,13 @@ class PhoneToolExecutor(
             )
         }
 
-        val el = matches.getOrElse(occurrence) { matches.first() }
+        // Whoever counts, counts from the top. Asked for the fifth of three, nothing is touched: it used to be the first one.
+        val inOrder = if (req.arguments.has("occurrence")) LiveTarget.inReadingOrder(matches) else emptyList()
+        val counted = occurrence > 0 || inOrder.count { it.inList } > 1
+        val el = (if (counted) inOrder.getOrNull(occurrence) else matches.first()) ?: return visualError(
+            req, a11y, "Nothing was touched: there are only ${inOrder.size} matches for '$query' on this screen, counted from 0: " +
+                inOrder.take(12).mapIndexed { i, m -> "$i '${m.primaryLabel().take(30)}' at y=${m.normCenterY}" }.joinToString("; ") + ". Scroll if the one you want is further down."
+        )
         enforceTapTargetConfirmation(req, el.primaryLabel(), el.viewId, a11y)?.let { return it }
         val (cx, cy) = a11y.touchPoint(el) ?: return hiddenOutcome(req, a11y, el)
 
@@ -1295,7 +1369,8 @@ class PhoneToolExecutor(
                 .put("verified", ok && changed)
                 .put("query", query)
                 .put("matched_label", el.primaryLabel())
-                .put("match_count", matches.size)
+                .put("match_count", if (counted) inOrder.size else matches.size)
+                .putSwitched(el, afterSnap)
                 .put("tapped_norm", "(${el.normCenterX},${el.normCenterY})")
                 .put("used_fallback_click", usedFallbackClick)
                 .put("screen_changed", changed)
@@ -1652,6 +1727,7 @@ class PhoneToolExecutor(
         return okVisualOutcome(
             req,
             JSONObject().put("ok", true).put("screen_changed", moved).put("end_reached", atEnd)
+                .apply { if (toEnd && until.isEmpty() && pages > 2) put("passed_unseen", "${pages - 2} pages went by unseen. To do something with every entry, go page by page with amount=large, or read them all with read_screen_text(whole_page=true).") }
                 .apply { if (until.isNotEmpty()) put("found", there) }
                 .apply { if (until.isNotEmpty() && !there) put("note", "'$until' did not appear ${if (atEnd) "up to the end in this direction" else "within $pages pages"}. Try the other direction, other words, or the app's own search.") }
                 .put("screenshot_attached", picture != null)
@@ -1675,16 +1751,18 @@ class PhoneToolExecutor(
         val epoch = req.arguments.optLong("epoch", -1L).takeIf { it > 0L }
         val submit = req.arguments.optBoolean("submit", false)
 
-        val snap = a11y.getSnapshotByEpoch(epoch) ?: a11y.extractSnapshot()
-        val tappedIsPassword = elementId > 0 && snap.elements.firstOrNull { it.id == elementId }?.isPassword == true
+        val read = a11y.getSnapshotByEpoch(epoch) ?: a11y.extractSnapshot()
+        if (epoch != null && read.epoch != epoch && elementId > 0) return staleScreenOutcome(req, a11y, epoch)
+        val snap = a11y.liveSnapshot()
         val focusedIsPassword = snap.elements.firstOrNull { it.focused }?.isPassword == true
-        if (epoch != null && snap.epoch != epoch && elementId > 0) return staleScreenOutcome(req, a11y, epoch)
         val field = if (elementId > 0) {
-            snap.elements.firstOrNull { it.id == elementId }
+            val numbered = read.elements.firstOrNull { it.id == elementId }
                 ?: return errorOutcome(req, "Element id=$elementId is not on this screen, so nothing was typed.")
+            if (snap === read) numbered else LiveTarget.pick(read.elements, snap.elements, numbered) ?: return staleScreenOutcome(req, a11y, read.epoch, numbered.primaryLabel())
         } else {
             snap.elements.firstOrNull { it.focused && it.editable } ?: snap.elements.firstOrNull { it.editable }
         }
+        val tappedIsPassword = elementId > 0 && field?.isPassword == true
         var wanted: android.view.accessibility.AccessibilityNodeInfo? = null
         if (elementId > 0 && field != null) {
             // Focusing taps the element. That is harmless on a text field but not on a button.
@@ -1703,7 +1781,7 @@ class PhoneToolExecutor(
             for (i in 0 until 14) if (a11y.keyboardBounds() == null) delay(100) else break
         }
         val looksLikeSearch = searchFieldRegex.containsMatchIn("${field?.hint} ${field?.contentDesc} ${field?.viewId?.substringAfterLast('/')}")
-        if (!looksLikeSearch) holdBack(text, "typed", field?.primaryLabel().orEmpty())?.let { return visualError(req, a11y, it) }
+        if (!looksLikeSearch) holdBack(text, "typed", field?.viewId.orEmpty() + field?.hint.orEmpty(), inForm = !submit)?.let { return visualError(req, a11y, it) }
         if (submit) enforceSubmitConfirmation(req, field, a11y)?.let { return it }
         // Whoever searches for something new never wants it glued to the last search.
         val clearFirst = req.arguments.optBoolean("clear_first", false) || looksLikeSearch
@@ -1846,6 +1924,8 @@ class PhoneToolExecutor(
                 .put("field_now", if (isSensitive) "[REDACTED]" else fieldNow)
                 .put("submitted", alreadySubmitted)
                 .apply {
+                    val before = field?.takeIf { clearFirst && ok && !isSensitive && !looksLikeSearch && !it.isPassword && it.text != it.hint }?.text?.trim().orEmpty()
+                    if (before.isNotEmpty() && before != text.trim()) put("replaced", "The field held \"${before.take(60)}\" before. If the app had filled that in itself, put it back.")
                     if (typeRes.enterAddsLine) put("next", "Not sent: Enter adds a line in this app. Check field_now, then tap its send button once.")
                     if (!ok) put("next", "field_now is not what was asked. Do not send it. Call type_text again with clear_first=true.")
                 }
@@ -2199,7 +2279,7 @@ class PhoneToolExecutor(
         )
     }
 
-    private fun handleCalendarAdd(req: ToolCallRequest): ToolCallOutcome {
+    private suspend fun handleCalendarAdd(req: ToolCallRequest): ToolCallOutcome {
         val title = req.arguments.optString("title").trim()
         if (title.isEmpty()) return errorOutcome(req, "Missing event title.")
         val saidStart = req.arguments.optString("start").trim()
@@ -2253,15 +2333,69 @@ class PhoneToolExecutor(
             putExtra(CalendarContract.Events.DESCRIPTION, description)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
+        return addInCalendarApp(req, intent, title, readable)
+    }
+
+    /**
+     * The phone has no calendar this app may write to, so the calendar's own editor is opened with everything filled in, and the event is
+     * saved there: that is what was asked for. An editor left open was often forgotten, and the next event never got into it.
+     */
+    private suspend fun addInCalendarApp(req: ToolCallRequest, intent: Intent, title: String, readable: String): ToolCallOutcome {
+        val a11y = SkyPilotAccessibilityService.instance
+        val calendars = context.packageManager.queryIntentActivities(intent, 0).map { it.activityInfo.packageName }.toSet()
+        fun holds() = a11y?.extractSnapshot()?.elements?.any { it.editable && it.text.trim() == title } == true
+        suspend fun opened(mostMs: Long): Boolean {
+            val from = SystemClock.uptimeMillis()
+            var inFront = 0L
+            while (SystemClock.uptimeMillis() - from < mostMs) {
+                if (a11y != null && a11y.refreshTrueForegroundPackage() in calendars) {
+                    if (holds()) return true
+                    if (inFront == 0L) inFront = SystemClock.uptimeMillis() else if (SystemClock.uptimeMillis() - inFront > 1_400L) return false
+                }
+                delay(200)
+            }
+            return false
+        }
+        val already = holds()
         context.startActivity(intent)
-        onStepRecorded(
-            MissionStepSummary(
-                "calendar_add",
-                AppStrings.stepSummaryLabel("calendar_add", title, prefs.uiLanguage),
-                verified = true
-            )
+        var ready = opened(4_000L)
+        if (!ready && a11y != null && !already) {
+            // An editor somebody left open is only brought to the front again, with the old event in it. This one needs its own.
+            context.startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
+            ready = opened(4_000L)
+        }
+        var saved = false
+        var note = "The calendar did not take this event. Look at the picture and add it there by hand."
+        if (ready && a11y != null) {
+            note = "The calendar's editor is open with everything filled in, but the event is NOT saved yet. Compare the date and time with the request, then press Save (or the tick) once."
+            val save = a11y.liveSnapshot().elements.filter { it.clickable && !it.editable && !it.disabled && isSaveButton(it.text, it.contentDesc, it.viewId) }.singleOrNull()
+            if (save != null && !already) {
+                enforceTapTargetConfirmation(req, save.primaryLabel(), save.viewId, a11y)?.let { return it }
+                val at = a11y.touchPoint(save)
+                if (at != null && a11y.tapPx(at.first.toFloat(), at.second.toFloat(), 60L)) {
+                    val until = SystemClock.uptimeMillis() + 2_600L
+                    while (!saved && SystemClock.uptimeMillis() < until) {
+                        delay(200)
+                        saved = !holds()
+                    }
+                    a11y.settle(firstMs = 200L)
+                    note = if (saved) "Saved. The calendar may show another day or month now: that is normal, do not add the event again."
+                        else "Save was pressed, but the editor is still open. Look what the calendar asks for, answer it, and press Save once more only if the event is not there."
+                }
+            }
+        }
+        val snap = a11y?.extractSnapshot()
+        val picture = capturePostActionFrame(snap)
+        lastDeliveredSnap = snap
+        onStepRecorded(MissionStepSummary("calendar_add", AppStrings.stepSummaryLabel("calendar_add", title, prefs.uiLanguage), verified = saved))
+        return okVisualOutcome(
+            req,
+            JSONObject().put("ok", true).put("verified", saved).put("title", title).put(if (saved) "saved_as" else "filled_in", readable).put("note", note)
+                .apply { if (!saved) put("user_action_required", true) }
+                .put("screenshot_attached", picture != null)
+                .apply { if (snap != null) put("screen_now", screenPayload(snap, diff = false)) },
+            picture
         )
-        return okOutcome(req, JSONObject().put("ok", true).put("verified", false).put("user_action_required", true).put("note", "The calendar's editor is open with everything filled in, but the event is NOT saved yet. Compare the date and time with the request, then press Save (or the tick) once.").put("title", title).put("filled_in", readable))
     }
 
     private fun resolveWritableCalendarId(): Long? {
@@ -2385,9 +2519,11 @@ class PhoneToolExecutor(
         }
         if (contents.note.isNotEmpty()) return errorOutcome(req, contents.note)
         val (ok, words) = withContext(Dispatchers.IO) {
-            DocumentAnalyzer.analyzeBytes(prefs.apiKeyFor(com.skypilot.agent.config.AiProvider.GEMINI), bytes, mime, DocumentAnalyzer.exactly(question))
+            DocumentAnalyzer.analyzeBytes(prefs.apiKeyFor(com.skypilot.agent.config.AiProvider.GEMINI), bytes, mime, DocumentAnalyzer.exactly(question, counting = question.isNotEmpty() && isCounting()))
         }
-        return if (ok) okOutcome(req, answer.put("ok", true).put("verified", true).put("answer", words)) else errorOutcome(req, "$words Open the file on the screen instead, read it page by page, and use zoom for small print.")
+        return if (ok) okOutcome(req, answer.put("ok", true).put("verified", true).put("answer", words).apply {
+            DocumentAnalyzer.numbered(words).takeIf { it > 2 }?.let { put("numbered_items_counted_by_the_phone", it) }
+        }) else errorOutcome(req, "$words Open the file on the screen instead, read it page by page, and use zoom for small print.")
     }
 
     private suspend fun visualError(req: ToolCallRequest, a11y: SkyPilotAccessibilityService, message: String): ToolCallOutcome {
@@ -2642,6 +2778,7 @@ class PhoneToolExecutor(
                     .put("ok", true)
                     .put("verified", true)
                     .put("already_open", true)
+                    .put("note", "It was open already, so nothing has changed. To leave this page, press back or use the app's own tabs and menus.")
                     .put("app_name", label)
                     .put("package", pkg)
                     .apply { if (otherMatches.length() > 0) put("other_matches", otherMatches) }
@@ -2673,6 +2810,7 @@ class PhoneToolExecutor(
         }
         // Give cold-started Activity a moment to render its first interactive frame
         delay(380)
+        val drawn = a11y == null || awaitContents(a11y)
 
         val snap = a11y?.let { drawnScreen(it) }
         val postJpeg = capturePostActionFrame(snap)
@@ -2692,6 +2830,7 @@ class PhoneToolExecutor(
                 .put("ok", launched)
                 .put("verified", launched && arrived)
                 .put("arrived_in_foreground", arrived)
+                .putLoading(drawn)
                 .putLeftoverInput(snap)
                 .put("app_name", label)
                 .put("package", pkg)
@@ -2732,9 +2871,12 @@ class PhoneToolExecutor(
         val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
             addCategory(Intent.CATEGORY_BROWSABLE)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            // The browser then uses the tab it opened for SkyPilot before, instead of piling up twenty of them.
+            putExtra(android.provider.Browser.EXTRA_APPLICATION_ID, context.packageName)
         }
         context.startActivity(intent)
         delay(850)
+        val drawn = SkyPilotAccessibilityService.instance?.let { awaitContents(it) } != false
         val snap = SkyPilotAccessibilityService.instance?.let { drawnScreen(it) }
         val postJpeg = capturePostActionFrame(snap)
         lastDeliveredSnap = snap
@@ -2752,6 +2894,7 @@ class PhoneToolExecutor(
                 .put("ok", true)
                 .put("verified", true)
                 .put("url", url)
+                .putLoading(drawn)
                 .put("screenshot_attached", postJpeg != null)
                 .apply { if (snap != null) put("screen_now", screenPayload(snap, diff = false)) },
             postJpeg
@@ -2988,7 +3131,7 @@ class PhoneToolExecutor(
             "send_sms", "whatsapp_send", "reply_notification" ->
                 "${req.name} ${a.optString(ARG_TO_NUMBER).ifEmpty { a.optString("recipient") + a.optString("notification_key") }} " +
                     a.optString("message").ifEmpty { a.optString("reply_text") }.trim().lowercase()
-            "calendar_add" -> "calendar_add $a"
+            "calendar_add" -> listOf("title", "start", "end", "start_epoch_ms", "duration_minutes").joinToString("|", "calendar_add ") { a.optString(it).trim().lowercase() }
             else -> null
         }
     }
@@ -3113,8 +3256,10 @@ class PhoneToolExecutor(
 
     private suspend fun handleWaitSeconds(req: ToolCallRequest): ToolCallOutcome {
         val sec = req.arguments.optDouble("seconds", 1.5).coerceIn(0.3, 10.0)
-        delay((sec * 1000).toLong())
-        val snap = SkyPilotAccessibilityService.instance?.extractSnapshot()
+        val a11y = SkyPilotAccessibilityService.instance
+        // Waiting for an empty page to fill ends when it has filled.
+        if (a11y?.emptyForNow() != null) awaitContents(a11y, (sec * 1000).toLong()) else delay((sec * 1000).toLong())
+        val snap = a11y?.extractSnapshot()
         val postJpeg = capturePostActionFrame(snap)
         val payload = snap?.let { screenPayload(it) }
         if (snap != null) lastDeliveredSnap = snap
@@ -3186,6 +3331,30 @@ class PhoneToolExecutor(
 
         private const val OWN_SCREEN_NOTE = "This is SkyPilot's own screen, not the app the user asked about, and its content stays hidden. Nothing is " +
             "blocked: open the app or page the task needs. If you were already there, you left it with one 'back' too many."
+        private const val FILES_APP = "Images, Videos, Audio, Documents and Recent are only filtered views, and a search inside them misses files. All real folders are under the phone's own name " +
+            "at the bottom of the menu at the top left. To take several files, long-press the first and then tap the others. If the title stays at '1 selected', this picker takes one file at a time: " +
+            "take one, then attach the next one separately."
+        private const val WAY_BACK_MS = 2_500L
+
+        private val saveWords = setOf("save", "done", "enregistrer", "terminé", "termine", "guardar", "listo", "speichern", "fertig", "salvar", "salva", "حفظ", "تم", "保存", "完成")
+            .map { UiTreeExtractor.normalizeSearchText(it) }.toSet()
+
+        /** The one button that finishes a form, by its words or by the name the app gave it. */
+        fun isSaveButton(text: String, desc: String, viewId: String): Boolean =
+            listOf(text, desc).any { it.isNotBlank() && UiTreeExtractor.normalizeSearchText(it) in saveWords } ||
+                viewId.substringAfterLast('/').lowercase().split('_').let { "save" in it || it == listOf("action", "done") }
+
+        /** "5." is a number and a full stop: whoever asked for a number gets the number. */
+        fun bareNumber(result: String): String = if (Regex("[^\\p{L}]*\\d\\.").matches(result)) result.dropLast(1) else result
+
+        /** A written date more than half a year ahead whose year the request does not name: a slip of the model. In December, January is near. */
+        fun farDate(text: String, today: java.time.LocalDate, request: String): java.time.LocalDate? =
+            Regex("\\b(20\\d\\d)[-/.](\\d{1,2})[-/.](\\d{1,2})\\b").findAll(text).firstNotNullOfOrNull { m ->
+                val (y, mo, d) = m.destructured
+                try { java.time.LocalDate.of(y.toInt(), mo.toInt(), d.toInt()) } catch (_: java.time.DateTimeException) { null }
+                    ?.takeIf { it > today.plusDays(200) && y !in request }
+            }
+
         /** Screenfuls one call may scroll through, and the most text it brings back. */
         private const val MAX_PAGES = 25
         private const val MAX_PAGE_TEXT = 14_000

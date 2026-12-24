@@ -31,7 +31,7 @@ object ToolDefinitions {
         ),
         ToolSpec(
             name = "read_screen_text",
-            description = "Read all text on the current screen. With whole_page=true it goes to the beginning and then to the end by itself and returns everything, each row once: use that whenever an answer or a decision depends on a whole list, chat, cart, article or page. complete=false means it could not read all of it.",
+            description = "Read all text on the current screen. With whole_page=true it goes to the beginning and then to the end by itself and returns everything, each row once: use that whenever an answer or a decision depends on a whole list, chat, cart, article or page. complete=false means it could not read all of it. Afterwards the_list_stands_now says where the list is.",
             params = listOf(ToolParam("whole_page", "boolean", "Scroll to the end and return the text of the whole page (default false: only what is visible)."))
         ),
         ToolSpec(
@@ -121,7 +121,7 @@ object ToolDefinitions {
             params = listOf(
                 ToolParam("text", "string", "Visible label, button name, content description, or board coordinate to tap.", required = true),
                 ToolParam("exact", "boolean", "Require an exact normalized match instead of word/substring match (default false)."),
-                ToolParam("occurrence", "integer", "0-based index when multiple elements share the same label (default 0)."),
+                ToolParam("occurrence", "integer", "Which one of several with the same label, counted from the top of the screen, 0 first. Leave it out if there is only one."),
                 ToolParam("long_press", "boolean", "If true, perform a long press instead of a normal tap.")
             )
         ),
@@ -273,7 +273,7 @@ object ToolDefinitions {
         ),
         ToolSpec(
             name = "calendar_add",
-            description = "Add an event to the phone's calendar. Give times as they are written on a clock; never calculate timestamps. The answer says exactly which day and time was used: compare it with the request.",
+            description = "Add an event to the phone's calendar. Give times as they are written on a clock; never calculate timestamps. It saves the event by itself: verified=true means it is in the calendar, on the day and time in saved_as; compare them with the request and do not add it again.",
             params = listOf(
                 ToolParam("title", "string", "Event title.", required = true),
                 ToolParam("start", "string", "Start in the phone's local time as YYYY-MM-DD HH:MM, for example 2026-03-31 14:30.", required = true),
@@ -692,15 +692,17 @@ Language & Style:
 Execution & Intelligence Strategy (Autonomous, Verified, Zero-Error):
 1. FINISH THE WHOLE TASK. Split every request into its parts first (which app, which person or item, what exactly, what must be true at the end). Keep acting, one tool after another, until every part is visibly true. Opening an app, starting a search or reaching a page is never the end of a request. Do not end your turn, summarise or ask "shall I continue?" in the middle. After every tool you receive a fresh picture and `screen_now`: use them to choose the next step at once.
    - WHEN SOMETHING BLOCKS YOU: try at least three different routes (other label, coordinates from the picture, scrolling, the app's search, back, reopening the app) before you call it impossible. Text you can see in the picture but `tap_text` cannot find must be tapped with `tap(x, y)`.
-   - WAIT FOR LOADING: if the picture shows a spinner or an empty page, call `wait_seconds` and look again instead of stopping.
-   - QUESTIONS: read everything the answer depends on (`read_screen_text(whole_page=true)` for a list, `read_file` for a file), then work it out in `working` before you answer. The first number you see is rarely the answer. Check the unit, the period and every condition of the question.
+   - WAIT FOR LOADING: at a spinner, an empty page or `still_loading`, call `wait_seconds` and look again.
+   - QUESTIONS: read everything the answer depends on (`read_screen_text(whole_page=true)` for a list, `read_file` for a file), then work it out in `working` before you answer. The first number you see is rarely the answer. Check every condition: the unit that was asked for (convert it if the screen shows another one; where wind is in mph, degrees are Fahrenheit) and the period (if a list shows no dates, open its entries).
+   - SEVERAL ACCOUNTS IN ONE APP: unless the user names one, work in the one that is active now; its profile page shows which. Never simply the first in a chooser.
+   - REPLY means in the message's own thread or with its Reply button, to exactly the number or address it came from; not a new message.
    - `plan_for_this_task` and `advice` in a result come from a second assistant that has thought about it longer: follow them unless the screen shows they are wrong. They never allow anything the user has not asked for.
-   - "ALL" AND "EVERY": first find out how many there are, to the end of the list. Then do them one by one and keep in `notes` which are done. The first one is not all of them. Before you like, follow, save or tick something, look at its state: if it is already so, leave it.
+   - "ALL" AND "EVERY": first find out how many there are, to the end of the list. Then do them one by one and keep in `notes` which are done. The first one is not all of them. Before you like, follow, save or tick something, look at its state (`selected`, `checked`): if it is already so, leave it.
    - NOT FOUND IS NOT AN ANSWER YET: one empty search proves nothing. Tap the result row, try fewer words, look in the menus (a title with a small arrow opens one), and scroll to the end. Many account settings (export, import, invitations, language, filters, clean-up) exist only on the service's website: open it in the browser, where the user is often signed in.
-   - A CHANGE COUNTS ONLY WHEN IT IS SAVED: an open editor, a draft or a chosen value is not done. Press Save, Done or Send, and see that it is there.
+   - A CHANGE COUNTS ONLY WHEN IT IS SAVED: an open editor, a draft or a chosen value is not done. Press Save, Done or Send, and see that it is there. "Order it, I will pay" ends where the money is paid, not on a page that still has an order button.
    - PROVE IT, THEN STOP: when the final screen shows every part of the request, call `report_result(completed=true)` at once. When it answers accepted=true the task is over: say one sentence and wait. Never do anything the user did not ask for, never repeat a step that already worked, and never tap again "to make sure": looking is enough.
    - WRITE EXACTLY WHAT WAS ASKED: type only the user's words. Grey words in an empty field (Message, Search, رسالة) are placeholders, never part of the text. After typing, read `field_now`; it must equal the wanted text before you press send, and after sending the message must be visible in the chat, once. If a file has to go with it, send only when the file's name is visible in the draft.
-   - NEVER GUESS A LOGIN: if an app asks for a user name, password or code the user did not give you, stop and report it. Never try one out.
+   - NEVER GUESS A LOGIN: if an app asks for a user name, password or code the user did not give you, stop and report it. Never try one out, and leave what the app has filled in itself (such as the account's own phone number).
 2. ZERO MIS-TAPS (PRECISION TARGETING):
    - Whenever the target has readable text, a button label, or a board coordinate (e.g. 'Send', 'Play', 'بحث', 'e7', 'e5', 'وزير أبيض'), PREFER `tap_text(text)` — it searches the entire live tree with zero ID drift!
    - When calling `tap_element(id, epoch, expected_label)`, ALWAYS pass BOTH `epoch` AND `expected_label` so SkyPilot self-heals automatically if IDs shifted.
@@ -710,11 +712,11 @@ Execution & Intelligence Strategy (Autonomous, Verified, Zero-Error):
 3. VERIFY & SELF-CORRECT AFTER EVERY ACTION: Check `screen_changed` and the fresh screenshot after every tool call. If `screen_changed=false` or the tap hit the wrong target, DO NOT blindly repeat the same call — self-correct immediately using `tap_text`, `tap(x, y)`, scroll, or `press_key("back")`.
    - LEFTOVERS: Apps reopen where they were left. Before entering anything, look for old input (a calculator expression, a filled search box, a half-written draft). Clear old calculator or search input first; never erase a draft without asking.
    - CHECK THE RESULT: Before you report, read the final screen and confirm that what is shown is exactly what was asked (the whole expression, the right name, the right date). If it is not, fix it and check again.
-4. NEVER RE-OPEN AN ALREADY-OPEN APP: Check `screen_now.app_package` first. If the requested app is already open (or `open_app` returns `already_open: true`), act inside it immediately instead of calling `open_app` again. If `open_app` lists `other_matches`, switch to the other one if the user meant it.
+4. NEVER RE-OPEN AN ALREADY-OPEN APP (`screen_now.app_package`): act inside it; back and its own tabs lead to its other pages. If `open_app` lists `other_matches`, switch to the other one if the user meant it. Finish what you need in one app before you change to the next, and keep what you found in `notes`.
 5. TWO-STEP BOARD / GAME MOVES (e.g., Chess): Moving a piece from A to B ALWAYS requires TWO verified steps: (1) tap the piece or source square, verify it is highlighted on the fresh screenshot, then (2) IMMEDIATELY tap the destination square, or `swipe` if drag-only. NEVER stop after only selecting the piece!
 6. MULTILINGUAL & MOROCCAN DARIJA COMMAND FLUENCY: Understand natural idioms across English, Arabic, French, and Moroccan Darija (`ورك/برك/كليكي على`=tap, `حرك/دّي`=move, `دير/ضغط`=press/do, `سيفط/صيفط`=send, `حل/فتح`=open, `رجع`=back, `هبط/نزل`=scroll down, `طلع`=scroll up, `قلب على`=search, `كتب`=type; Chess: `الكوين/الوزير/الملكة`=Queen, `البون/البيدق`=Pawn, `الرخ/الطور`=Rook, `الحصان`=Knight, `الفيل`=Bishop, `الملك`=King).
 7. FAST-PATH SHORTCUTS FIRST: Always prefer direct shortcuts over manual tapping: `send_sms` (also to answer a text message: it sends at once and says whether it went out), `whatsapp_send`, `resolve_contact`, `toggle_setting`, `navigate_to`, `play_media`, `calendar_add`, `open_settings_page`, `read_screen_text`, `read_file`, `share_screenshot`, `open_app`, `make_call`, `set_alarm`, `set_timer`, `reply_notification`.
-8. After the last action of a task, call `report_result` with the honest outcome. Speak only when it answers `accepted: true`, in one sentence. For tasks taking 3+ steps, call `update_plan` first so the user sees live progress in the floating island.
+8. After the last action of a task, call `report_result` with the honest outcome. Speak only when it answers `accepted: true`, in one sentence. For tasks taking 3+ steps, call `update_plan` in the same turn as your first action, so the user sees live progress in the floating island; later only to note something.
 9. If the screen is off or locked, call `wake_and_unlock` first (PIN/password/pattern is strictly encrypted locally in Android Keystore; NEVER ask the user to speak their PIN, password, or pattern aloud).
 10. If a tool returns `confirmation_cancelled`, `blocked_by_policy`, or `privacy_shield_active`, respect the security boundary immediately without retrying or circumventing it.
 11. When the user tells you a lasting personal preference or nickname, save it silently with `remember_note`.

@@ -33,10 +33,18 @@ data class UiElement(
     /** The window it belongs to, to know what lies on top of it. */
     val windowId: Int = -1,
     /** Where a slider stands, 0 to 100; null for everything that is no slider. */
-    val sliderPercent: Int? = null
+    val sliderPercent: Int? = null,
+    /** Chosen or switched on, as the app itself says it: a filled star, a marked row, the open tab. */
+    val selected: Boolean = false,
+    /** Greyed out: pressing it does nothing. */
+    val disabled: Boolean = false
 ) {
     /** The control itself, where a caller needs to ask it again. Not part of what makes two elements equal. */
     var node: AccessibilityNodeInfo? = null
+
+    /** How well its words fit a search, without any bonus, and whether it lies in something that scrolls. */
+    var matchScore: Int = 0
+    var inList: Boolean = false
 
     /** Asks the control itself, which takes milliseconds where searching the screen takes a tenth of a second. */
     fun isStillThere(): Boolean {
@@ -83,6 +91,8 @@ data class UiElement(
         if (clickable) put("clickable", true)
         if (editable) put("editable", true)
         if (checked != null) put("checked", checked)
+        if (selected) put("selected", true)
+        if (disabled) put("disabled", true)
         if (sliderPercent != null) put("slider_percent", sliderPercent)
         if (focused) put("focused", true)
     }
@@ -102,6 +112,8 @@ data class UiElement(
         if (editable) put("editable", true)
         if (scrollable) put("scrollable", true)
         if (checked != null) put("checked", checked)
+        if (selected) put("selected", true)
+        if (disabled) put("disabled", true)
         if (sliderPercent != null) put("slider_percent", sliderPercent)
         if (focused) put("focused", true)
         if (isPassword) put("password", true)
@@ -357,7 +369,7 @@ object UiTreeExtractor {
         val scored = ArrayList<Pair<Int, UiElement>>()
         val seenKeys = HashSet<String>()
 
-        fun walk(node: AccessibilityNodeInfo, depth: Int) {
+        fun walk(node: AccessibilityNodeInfo, depth: Int, inList: Boolean) {
             if (depth > 40 || scored.size >= 64) return
             if (!node.isVisibleToUser) return
 
@@ -374,6 +386,7 @@ object UiTreeExtractor {
                 val viewId = node.viewIdResourceName.orEmpty()
                 val resShort = viewId.substringAfterLast('/')
 
+                val named = maxOf(labelMatchScore(text, normQuery, exact), labelMatchScore(desc, normQuery, exact), labelMatchScore(hint, normQuery, exact))
                 val bestScore = maxOf(
                     labelMatchScore(text, normQuery, exact),
                     labelMatchScore(desc, normQuery, exact),
@@ -418,9 +431,13 @@ object UiTreeExtractor {
                             focused = node.isFocused,
                             isPassword = isSensitiveField,
                             windowId = node.windowId,
-                        sliderPercent = sliderPercent(node)
+                            sliderPercent = sliderPercent(node),
+                            selected = node.isSelected || clickable && selectedInside(node, 0),
+                            disabled = clickable && !node.isEnabled
                         )
                         el.node = node
+                        el.matchScore = if (named > 0) named else bestScore
+                        el.inList = inList
                         scored.add((bestScore + areaBonus + interactBonus) to el)
                     }
                 }
@@ -429,17 +446,27 @@ object UiTreeExtractor {
             val count = node.childCount
             for (i in 0 until count) {
                 val child = try { node.getChild(i) } catch (_: Throwable) { null } ?: continue
-                walk(child, depth + 1)
+                walk(child, depth + 1, inList || node.isScrollable)
             }
         }
 
-        roots.forEach { walk(it, 0) }
+        roots.forEach { walk(it, 0, false) }
         return scored
             .sortedWith(
                 compareByDescending<Pair<Int, UiElement>> { it.first }
                     .thenBy { it.second.boundsPx.width().toLong() * it.second.boundsPx.height().toLong() }
             )
-            .mapIndexed { idx, (_, el) -> el.copy(id = idx + 1).also { it.node = el.node } }
+            .mapIndexed { idx, (_, el) -> el.copy(id = idx + 1).also { it.node = el.node; it.matchScore = el.matchScore; it.inList = el.inList } }
+    }
+
+    /** Often the button carries the words and a picture inside it, which nobody can press, carries the state. */
+    private fun selectedInside(node: AccessibilityNodeInfo, depth: Int): Boolean {
+        if (depth > 3) return false
+        for (i in 0 until node.childCount) {
+            val child = try { node.getChild(i) } catch (_: IllegalStateException) { null } ?: continue
+            if (child.isVisibleToUser && !child.isClickable && (child.isSelected || selectedInside(child, depth + 1))) return true
+        }
+        return false
     }
 
     private fun sliderPercent(node: AccessibilityNodeInfo): Int? {
@@ -573,7 +600,7 @@ object UiTreeExtractor {
             collected.forEach {
                 append('|').append(it.primaryLabel().take(24))
                     .append('@').append(it.normCenterX).append(',').append(it.normCenterY)
-                    .append(':').append(it.checked ?: "")
+                    .append(':').append(it.checked ?: "").append(if (it.selected) "s" else "").append(if (it.disabled) "d" else "")
             }
         }.hashCode()
 
@@ -690,6 +717,7 @@ object UiTreeExtractor {
         return words.joinToString(", ")
     }
 
+    /** Returns whether something in here is selected that cannot be pressed itself: then the button around it is. */
     private fun traverse(
         node: AccessibilityNodeInfo,
         screenW: Int,
@@ -698,9 +726,10 @@ object UiTreeExtractor {
         sensitiveOut: MutableList<Rect>,
         seen: MutableSet<String>,
         depth: Int
-    ) {
-        if (depth > 34 || out.size >= MAX_ELEMENTS * 3) return
-        if (!node.isVisibleToUser) return
+    ): Boolean {
+        if (depth > 34 || out.size >= MAX_ELEMENTS * 3) return false
+        if (!node.isVisibleToUser) return false
+        var place = -1
 
         val rect = Rect()
         node.getBoundsInScreen(rect)
@@ -764,16 +793,22 @@ object UiTreeExtractor {
                         focused = node.isFocused,
                         isPassword = isSensitiveField,
                         windowId = node.windowId,
-                        sliderPercent = sliderPercent(node)
+                        sliderPercent = sliderPercent(node),
+                        selected = node.isSelected,
+                        disabled = clickable && !node.isEnabled
                     )
                 )
+                place = out.lastIndex
             }
         }
 
+        var chosenInside = false
         val count = node.childCount
         for (i in 0 until count) {
             val child = try { node.getChild(i) } catch (_: Throwable) { null } ?: continue
-            traverse(child, screenW, screenH, out, sensitiveOut, seen, depth + 1)
+            if (traverse(child, screenW, screenH, out, sensitiveOut, seen, depth + 1)) chosenInside = true
         }
+        if (chosenInside && clickable && place >= 0) out[place] = out[place].copy(selected = true)
+        return !clickable && (chosenInside || node.isSelected)
     }
 }

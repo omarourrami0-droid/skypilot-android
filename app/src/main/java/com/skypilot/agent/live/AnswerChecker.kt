@@ -52,8 +52,11 @@ class AnswerChecker(private val apiKey: () -> String) {
     /** [value] is null when no number came out. */
     data class Finding(val value: Double?, val enough: Boolean, val how: String, val quick: Boolean = true)
 
-    /** Null: no objection. Otherwise what the assistant has to do before its answer counts. */
-    suspend fun objection(question: String, claim: String, screens: List<Pair<String, ByteArray?>>, first: Boolean = true): String? = withContext(Dispatchers.IO) {
+    /** What the assistant has to do before its answer counts, and the number two counters agreed on, if there is one. */
+    data class Objection(val text: String, val agreed: Pair<Double, String>?)
+
+    /** Null: no objection. */
+    suspend fun objection(question: String, claim: String, screens: List<Pair<String, ByteArray?>>, first: Boolean = true): Objection? = withContext(Dispatchers.IO) {
         if (screens.isEmpty() || numbersIn(claim).isEmpty()) return@withContext null
         val startedAt = System.currentTimeMillis()
         val findings = ArrayList<Finding>()
@@ -71,7 +74,7 @@ class AnswerChecker(private val apiKey: () -> String) {
             }
             asking.forEach { it.cancel() }
         }
-        decide(claim, findings, first).also {
+        decide(claim, findings, first)?.let { text -> Objection(text, agreed(split(claim, findings).second)?.let { it.value!! to it.how }) }.also {
             Log.i(TAG, "Answer check: ${findings.size} opinions ${findings.map { f -> f.value }} objection=${it != null} in ${System.currentTimeMillis() - startedAt}ms")
         }
     }
@@ -215,10 +218,11 @@ class AnswerChecker(private val apiKey: () -> String) {
                     "Go through the items one by one on the screens, look at what differs, and report the right answer, also if it is yours."
             }
             val unseen = findings.filterNot { it.enough }.map { it.how }.firstOrNull { it.isNotBlank() } ?: return null
-            return "Your answer may be incomplete, not everything it depends on has been on the screen: $unseen Look at that now, then work the answer out again and report it."
+            return "Your answer may be incomplete, not everything it depends on has been on the screen: $unseen Look at that now, then work the answer out again and report it. " +
+                "If a list shows no dates and the question is about a time, open its entries, newest first, until one lies outside that time."
         }
 
-        private fun same(a: Double, b: Double) = abs(a - b) < 0.051
+        fun same(a: Double, b: Double) = abs(a - b) < 0.051
 
         fun plain(v: Double): String = if (v == Math.rint(v) && abs(v) < 1e12) v.toLong().toString() else java.math.BigDecimal(v).setScale(2, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
 
