@@ -620,9 +620,14 @@ class PhoneToolExecutor(
             settleAndShoot(a11y)
             now = a11y.extractSnapshot()
         }
-        // One window has gone and the next has not drawn anything yet: a picture of that moment shows an empty screen.
+        return if (now.packageName == "unknown") drawnScreen(a11y) else now
+    }
+
+    /** One window has gone and the next has not drawn anything yet: a picture of that moment shows an empty screen. */
+    private suspend fun drawnScreen(a11y: SkyPilotAccessibilityService): ScreenSnapshot {
+        var now = a11y.extractSnapshot()
         var waits = 0
-        while (now.packageName == "unknown" && waits++ < 3) {
+        while (now.packageName == "unknown" && waits++ < 4) {
             delay(200)
             settleAndShoot(a11y)
             now = a11y.extractSnapshot()
@@ -2095,7 +2100,7 @@ class PhoneToolExecutor(
         val a11y = SkyPilotAccessibilityService.instance
         a11y?.waitForForegroundPackage("com.google.android.apps.maps", 2_500L)
         delay(300)
-        val snap = a11y?.extractSnapshot()
+        val snap = a11y?.let { drawnScreen(it) }
         val postJpeg = capturePostActionFrame(snap)
         if (snap != null) lastDeliveredSnap = snap
         onStepRecorded(
@@ -2484,7 +2489,7 @@ class PhoneToolExecutor(
             while (a11y?.refreshTrueForegroundPackage() == context.packageName) delay(100)
         }
         delay(350)
-        val snap = a11y?.extractSnapshot()
+        val snap = a11y?.let { drawnScreen(it) }
         val postJpeg = capturePostActionFrame(snap)
         if (snap != null) lastDeliveredSnap = snap
         onStepRecorded(
@@ -2549,7 +2554,7 @@ class PhoneToolExecutor(
             }
         }
         delay(280)
-        val snap = a11y?.extractSnapshot()
+        val snap = a11y?.let { drawnScreen(it) }
         val postJpeg = capturePostActionFrame(snap)
         val payload = snap?.let { screenPayload(it) }
         if (snap != null) lastDeliveredSnap = snap
@@ -2663,7 +2668,7 @@ class PhoneToolExecutor(
         // Give cold-started Activity a moment to render its first interactive frame
         delay(380)
 
-        val snap = a11y?.extractSnapshot()
+        val snap = a11y?.let { drawnScreen(it) }
         val postJpeg = capturePostActionFrame(snap)
         lastDeliveredSnap = snap
         onStepRecorded(
@@ -2724,7 +2729,7 @@ class PhoneToolExecutor(
         }
         context.startActivity(intent)
         delay(850)
-        val snap = SkyPilotAccessibilityService.instance?.extractSnapshot()
+        val snap = SkyPilotAccessibilityService.instance?.let { drawnScreen(it) }
         val postJpeg = capturePostActionFrame(snap)
         lastDeliveredSnap = snap
         onStepRecorded(
