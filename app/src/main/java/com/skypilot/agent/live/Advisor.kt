@@ -22,9 +22,6 @@ import java.io.IOException
  * few times per task, never at every step, and only ever gives advice: every touch still goes through the same checks.
  */
 class Advisor(private val apiKey: () -> String) {
-    /** A model that is overloaded, used up or gone is left alone for a while and the next one is asked. */
-    private val restUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
-
     suspend fun plan(request: String, today: String): String? =
         ask(PLAN.replace("{today}", today).replace("{request}", request), emptyList(), 14_000L)
 
@@ -35,8 +32,7 @@ class Advisor(private val apiKey: () -> String) {
         val startedAt = System.currentTimeMillis()
         val body = body(prompt, pictures)
         withTimeoutOrNull(limitMs) {
-            for (model in MODELS) {
-                if ((restUntil[model] ?: 0L) > System.currentTimeMillis()) continue
+            for (model in HelperModels.rested()) {
                 val answer = try {
                     runInterruptible { post(model, body) }?.let(::parse)
                 } catch (e: CancellationException) {
@@ -56,8 +52,9 @@ class Advisor(private val apiKey: () -> String) {
         val request = Request.Builder().url("$BASE$model:generateContent").header("x-goog-api-key", apiKey()).post(json.toRequestBody("application/json".toMediaType())).build()
         return client.newCall(request).execute().use { r ->
             if (r.isSuccessful) r.body?.string() else {
-                Log.i(TAG, "No advice from $model: HTTP ${r.code}")
-                restUntil[model] = System.currentTimeMillis() + if (r.code == 503) 45_000L else 600_000L
+                val why = r.body?.string().orEmpty()
+                HelperModels.failed(model, r.code, why)
+                Log.i(TAG, "No advice from $model: HTTP ${r.code} ${HelperModels.reason(why)}")
                 null
             }
         }
@@ -67,7 +64,6 @@ class Advisor(private val apiKey: () -> String) {
         private const val TAG = "SkyPilotService"
         private const val BASE = "https://generativelanguage.googleapis.com/v1beta/models/"
         private const val MAX_WORDS = 900
-        private val MODELS = listOf("gemini-3-flash-preview", "gemini-robotics-er-2-preview", "gemini-3.5-flash-lite")
         private val client by lazy { SecureHttpClient.buildRestClient() }
 
         /** Short requests are done before a plan would arrive. */

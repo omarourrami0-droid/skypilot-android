@@ -142,7 +142,7 @@ object DocumentAnalyzer {
         )
 
         // The 2.x models no longer answer new keys. In this order they were right and quick most often; a busy one is skipped.
-        val models = listOf("gemini-3-flash-preview", "gemini-robotics-er-2-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+        val models = com.skypilot.agent.live.HelperModels.rested()
         var lastErr = "Failed to analyze document."
         for (m in models) {
             val url = "https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent"
@@ -166,6 +166,7 @@ object DocumentAnalyzer {
                             .trim()
                         if (text.isNotEmpty()) return true to text
                     } else {
+                        com.skypilot.agent.live.HelperModels.failed(m, resp.code, respText)
                         lastErr = "HTTP ${resp.code}"
                     }
                 }

@@ -302,7 +302,20 @@ class FloatingHudController(
         }
     }
 
+    /** True once the window manager has seen the change, two frames after it was asked for. */
+    @Volatile
+    private var stoodAside = false
+
+    private fun barBounds(): android.graphics.Rect? {
+        val bar = rootView?.takeIf { it.isAttachedToWindow && it.visibility == View.VISIBLE } ?: return null
+        val at = IntArray(2)
+        bar.getLocationOnScreen(at)
+        return android.graphics.Rect(at[0] - 12, at[1] - 12, at[0] + bar.width + 12, at[1] + bar.height + 12)
+    }
+
     private fun applyAsideLocked(on: Boolean) {
+        if (!on) stoodAside = false
+        else android.view.Choreographer.getInstance().let { frames -> frames.postFrameCallback { frames.postFrameCallback { if (aside > 0) stoodAside = true } } }
         val root = rootView ?: return
         val params = pillParams ?: return
         if (!root.isAttachedToWindow) return
@@ -322,6 +335,8 @@ class FloatingHudController(
         travelMs = pointerTravelMs
         smallBar = small
         SkyPilotAccessibilityService.overlayYield = ::setAside
+        SkyPilotAccessibilityService.overlayBounds = ::barBounds
+        SkyPilotAccessibilityService.overlayStoodAside = { stoodAside }
         edgeGlowAllowed = edgeGlow
         aimReticleAllowed = aimReticle
         mainHandler.post {
@@ -1540,6 +1555,8 @@ class FloatingHudController(
 
     fun dismiss() {
         SkyPilotAccessibilityService.overlayYield = null
+        SkyPilotAccessibilityService.overlayBounds = null
+        SkyPilotAccessibilityService.overlayStoodAside = null
         mainHandler.removeCallbacks(closeBar)
         showRequested = false
         latestSnapshot = null

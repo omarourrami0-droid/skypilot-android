@@ -1082,7 +1082,7 @@ class PhoneToolExecutor(
 
         val touchedAt = SystemClock.uptimeMillis()
         var ok = if (prefs.preferShizuku && ShizukuBridge.isReady() && !longPress) {
-            a11y.pastOwnWindows { ShizukuBridge.tap(cx, cy) } || a11y.tapPx(cx.toFloat(), cy.toFloat())
+            a11y.pastOwnWindows(cx.toFloat(), cy.toFloat()) { ShizukuBridge.tap(cx, cy) } || a11y.tapPx(cx.toFloat(), cy.toFloat())
         } else {
             a11y.tapPx(cx.toFloat(), cy.toFloat(), if (longPress) 750L else 60L)
         }
@@ -1253,7 +1253,7 @@ class PhoneToolExecutor(
 
         val touchedAt = SystemClock.uptimeMillis()
         var ok = if (prefs.preferShizuku && ShizukuBridge.isReady() && !longPress) {
-            a11y.pastOwnWindows { ShizukuBridge.tap(cx, cy) } || a11y.tapPx(cx.toFloat(), cy.toFloat())
+            a11y.pastOwnWindows(cx.toFloat(), cy.toFloat()) { ShizukuBridge.tap(cx, cy) } || a11y.tapPx(cx.toFloat(), cy.toFloat())
         } else {
             a11y.tapPx(cx.toFloat(), cy.toFloat(), if (longPress) 750L else 60L)
         }
@@ -1327,7 +1327,7 @@ class PhoneToolExecutor(
         val touchedAt = SystemClock.uptimeMillis()
         val ok = when {
             prefs.preferShizuku && ShizukuBridge.isReady() ->
-                a11y.pastOwnWindows { ShizukuBridge.tap(xPx, yPx) } || a11y.tapPx(xPx.toFloat(), yPx.toFloat())
+                a11y.pastOwnWindows(xPx.toFloat(), yPx.toFloat()) { ShizukuBridge.tap(xPx, yPx) } || a11y.tapPx(xPx.toFloat(), yPx.toFloat())
             else -> a11y.tapPx(xPx.toFloat(), yPx.toFloat())
         }
 
@@ -1566,7 +1566,7 @@ class PhoneToolExecutor(
 
         val ok = when {
             prefs.preferShizuku && ShizukuBridge.isReady() ->
-                a11y.pastOwnWindows { ShizukuBridge.swipe(x1, y1, x2, y2, dur) } || a11y.swipePx(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), dur.toLong())
+                a11y.pastOwnWindows(x1.toFloat(), y1.toFloat()) { ShizukuBridge.swipe(x1, y1, x2, y2, dur) } || a11y.swipePx(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), dur.toLong())
             else -> a11y.swipePx(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), dur.toLong())
         }
         settleAndShoot(a11y)
@@ -2923,7 +2923,7 @@ class PhoneToolExecutor(
         if (message.isEmpty()) return errorOutcome(req, "Missing message.")
         val number = req.arguments.optString(ARG_TO_NUMBER)
         val name = req.arguments.optString(ARG_TO_NAME)
-        val direct = req.arguments.optBoolean("direct_send", false) &&
+        val direct = req.arguments.optBoolean("direct_send", true) &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
 
         if (direct) {

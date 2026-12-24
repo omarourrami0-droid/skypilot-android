@@ -755,7 +755,7 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         if (pressInFilesApp(x.toInt(), y.toInt(), longPress = durationMs >= 500L)) return true
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(30L, 4000L))
-        return dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke).build())
+        return dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke).build(), x, y)
     }
 
     /**
@@ -766,7 +766,7 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, 0L, 45L)).build()
         if (at == 0L) awaitWindowAtRest() else delay(at - SystemClock.uptimeMillis() - 120L)
-        return pastOwnWindows {
+        return pastOwnWindows(x, y) {
             delay(at - SystemClock.uptimeMillis() - 5L)
             @Suppress("ControlFlowWithEmptyBody")
             while (SystemClock.uptimeMillis() < at) { /* the last few milliseconds: a delay may come back late */ }
@@ -788,7 +788,7 @@ class SkyPilotAccessibilityService : AccessibilityService() {
             lineTo(x2, y2)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(80L, 2500L))
-        return dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke).build())
+        return dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke).build(), x1, y1)
     }
 
     /**
@@ -803,7 +803,7 @@ class SkyPilotAccessibilityService : AccessibilityService() {
             }
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(250L, 3000L))
-        return dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke).build())
+        return dispatchGestureSuspend(GestureDescription.Builder().addStroke(stroke).build(), points.first().first, points.first().second)
     }
 
     /**
@@ -859,11 +859,18 @@ class SkyPilotAccessibilityService : AccessibilityService() {
 
     /**
      * Runs a touch while SkyPilot's own bar lets touches through. Otherwise a tap meant for the app below landed on the bar and
-     * could even press its stop button.
+     * could even press its stop button. Where a touch goes is decided where it begins, so only that point ([x], [y]) matters: a touch
+     * beside the bar needs no waiting.
      */
-    suspend fun <T> pastOwnWindows(touch: suspend () -> T): T {
-        overlayYield?.invoke(true)
-        delay(36) // two frames, until the window manager has applied it
+    suspend fun <T> pastOwnWindows(x: Float, y: Float, touch: suspend () -> T): T {
+        val bar = overlayYield ?: return touch()
+        val place = overlayBounds?.let { it() ?: return touch() }
+        if (place?.contains(x.toInt(), y.toInt()) == false) return touch()
+        bar.invoke(true)
+        // The bar steps aside on the main thread. On a busy phone that took longer than the two frames once allowed for it, and SkyPilot
+        // opened its own menu again and again instead of the picture below.
+        withTimeoutOrNull(900L) { while (overlayStoodAside?.invoke() != true) delay(8) }
+        delay(24)
         return try {
             touch()
         } finally {
@@ -904,7 +911,7 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         } ?: false
     }
 
-    private suspend fun dispatchGestureSuspend(gesture: GestureDescription): Boolean = pastOwnWindows { dispatch(gesture) }
+    private suspend fun dispatchGestureSuspend(gesture: GestureDescription, x: Float, y: Float): Boolean = pastOwnWindows(x, y) { dispatch(gesture) }
 
     private suspend fun dispatch(gesture: GestureDescription): Boolean =
         withTimeoutOrNull(4_000L) {
@@ -1260,9 +1267,9 @@ class SkyPilotAccessibilityService : AccessibilityService() {
     /** Pulls the screen like a finger that stops before it lets go, so that nothing flies on afterwards. */
     suspend fun dragPx(x1: Float, y1: Float, x2: Float, y2: Float): Boolean {
         val pull = GestureDescription.StrokeDescription(Path().apply { moveTo(x1, y1); lineTo(x2, y2) }, 0L, 300L, true)
-        if (!dispatchGestureSuspend(GestureDescription.Builder().addStroke(pull).build())) return false
+        if (!dispatchGestureSuspend(GestureDescription.Builder().addStroke(pull).build(), x1, y1)) return false
         val rest = pull.continueStroke(Path().apply { moveTo(x2, y2) }, 0L, 90L, false)
-        return dispatchGestureSuspend(GestureDescription.Builder().addStroke(rest).build())
+        return dispatchGestureSuspend(GestureDescription.Builder().addStroke(rest).build(), x1, y1)
     }
 
     private fun findEditableTargetAcrossWindows(): AccessibilityNodeInfo? {
@@ -1417,6 +1424,14 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         /** Set by the floating bar: true while a touch must pass through it. */
         @Volatile
         var overlayYield: ((Boolean) -> Unit)? = null
+
+        /** Where SkyPilot's own bar is on the screen; null when it is not there. */
+        @Volatile
+        var overlayBounds: (() -> Rect?)? = null
+
+        /** Whether the bar really lets touches through by now. */
+        @Volatile
+        var overlayStoodAside: (() -> Boolean)? = null
 
         private const val TAG = "SkyPilotA11y"
 

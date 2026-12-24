@@ -58,9 +58,10 @@ class AnswerChecker(private val apiKey: () -> String) {
         val startedAt = System.currentTimeMillis()
         val findings = ArrayList<Finding>()
         coroutineScope {
-            val answers = Channel<Pair<Counter, Finding?>>(COUNTERS.size)
-            val asking = COUNTERS.map { c -> launch { answers.send(c to withTimeoutOrNull(c.timeoutMs) { ask(c, question, screens) }) } }
-            val waiting = COUNTERS.toMutableSet()
+            val counters = counters()
+            val answers = Channel<Pair<Counter, Finding?>>(counters.size.coerceAtLeast(1))
+            val asking = counters.map { c -> launch { answers.send(c to withTimeoutOrNull(c.timeoutMs) { ask(c, question, screens) }) } }
+            val waiting = counters.toMutableSet()
             // Everybody counts at the same time. The slow one is waited for only while the quick ones have not settled the matter.
             while (waiting.isNotEmpty()) {
                 val (who, finding) = answers.receive()
@@ -78,7 +79,11 @@ class AnswerChecker(private val apiKey: () -> String) {
     private suspend fun ask(counter: Counter, question: String, screens: List<Pair<String, ByteArray?>>): Finding? = try {
         val request = Request.Builder().url("$BASE${counter.model}:generateContent").header("x-goog-api-key", apiKey())
             .post(body(question, screens, counter.thinking).toRequestBody("application/json".toMediaType())).build()
-        val answer = runInterruptible { client.newCall(request).execute().use { r -> if (r.isSuccessful) r.body?.string() else null.also { Log.i(TAG, "No answer check by ${counter.model}: HTTP ${r.code}") } } }
+        val answer = runInterruptible { client.newCall(request).execute().use { r -> if (r.isSuccessful) r.body?.string() else r.body?.string().orEmpty().let { why ->
+            HelperModels.failed(counter.model, r.code, why)
+            Log.i(TAG, "No answer check by ${counter.model}: HTTP ${r.code} ${HelperModels.reason(why)}")
+            null
+        } } }
         answer?.let(::parse)
     } catch (e: IOException) {
         null
@@ -94,14 +99,14 @@ class AnswerChecker(private val apiKey: () -> String) {
         private data class Counter(val model: String, val thinking: String, val quick: Boolean, val timeoutMs: Long)
 
         /**
-         * On the screens of eight finished tasks the first two were right 5 times out of 8 in 3 to 4 s. Flash-Lite needs its deepest
+         * On the screens of eight finished tasks the first two of [HelperModels] were right 5 times out of 8 in 3 to 4 s. Flash-Lite needs its deepest
          * thinking and about 13 s, so it is the third voice, for when the other two disagree or are overloaded.
          */
-        private val COUNTERS = listOf(
-            Counter("gemini-3-flash-preview", "low", quick = true, timeoutMs = 11_000L),
-            Counter("gemini-robotics-er-2-preview", "low", quick = true, timeoutMs = 11_000L),
-            Counter("gemini-3.1-flash-lite", "high", quick = false, timeoutMs = 20_000L)
-        )
+        private fun counters(): List<Counter> =
+            HelperModels.rested().filterNot { "lite" in it }.take(2).map { Counter(it, "low", quick = true, timeoutMs = 11_000L) }.let { good ->
+                val lite = listOf("gemini-3.1-flash-lite", "gemini-3.5-flash-lite").filter(HelperModels::isRested).map { Counter(it, "high", quick = false, timeoutMs = 20_000L) }
+                good + lite.take(if (good.size == 2) 1 else 2)
+            }
 
         private val asksForNumber = Regex(
             "\\bhow (many|much|long|old|far)\\b|\\b(count|calculate|compute|total|sum|average|difference|number of)\\b|\\b(combien|calcule|total|nombre|somme)\\b|" +

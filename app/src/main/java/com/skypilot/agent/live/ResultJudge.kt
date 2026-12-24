@@ -29,6 +29,9 @@ class ResultJudge(private val apiKey: () -> String) {
     @Volatile
     private var model: String? = null
 
+    @Volatile
+    private var judgedBy = "none"
+
     /** Some models refuse the "do not think long" setting; then it is left out for the rest of the session. */
     @Volatile
     private var quick = true
@@ -49,12 +52,17 @@ class ResultJudge(private val apiKey: () -> String) {
         val screen = smaller(picture)
         withTimeoutOrNull(TIMEOUT_MS) {
             try {
-                val name = model ?: newestFlash()?.also { model = it } ?: return@withTimeoutOrNull null
-                val asked = quick
-                val answer = runInterruptible { post("models/$name:generateContent", body(name, request, claim, screen, steps)) }
-                    ?: (if (asked && !quick) runInterruptible { post("models/$name:generateContent", body(name, request, claim, screen, steps)) } else null)
-                    ?: return@withTimeoutOrNull null
-                parse(answer)
+                var verdict: Verdict? = null
+                // The known good ones first; when none of them can answer now, whatever Lite model this key has.
+                for (name in HelperModels.rested().take(4).ifEmpty { listOfNotNull(model ?: newestFlash()?.also { model = it }) }) {
+                    val asked = quick
+                    val answer = runInterruptible { post("models/$name:generateContent", body(name, request, claim, screen, steps)) }
+                        ?: (if (asked && !quick) runInterruptible { post("models/$name:generateContent", body(name, request, claim, screen, steps)) } else null)
+                    verdict = answer?.let(::parse) ?: continue
+                    judgedBy = name
+                    break
+                }
+                verdict
             } catch (e: IOException) {
                 Log.i(TAG, "No second opinion: ${e.javaClass.simpleName}")
                 null
@@ -62,7 +70,7 @@ class ResultJudge(private val apiKey: () -> String) {
                 Log.i(TAG, "Second opinion was not readable")
                 null
             }
-        }.also { Log.i(TAG, "Judge $model answered=${it != null} in ${System.currentTimeMillis() - startedAt}ms") }
+        }.also { Log.i(TAG, "Judge $judgedBy answered=${it != null} in ${System.currentTimeMillis() - startedAt}ms") }
     }
 
     /** A phone's upload is slow; a picture 560 pixels wide is still readable and a quarter of the size. */
@@ -99,7 +107,7 @@ class ResultJudge(private val apiKey: () -> String) {
     }
 
     /** Model names are retired every few months, so ask which ones this key can use instead of hard-coding one. */
-    private fun newestFlash(): String? = get("models?pageSize=200")?.let { list -> BEST.takeIf { "\"models/$it\"" in list } ?: pickFlash(list) }
+    private fun newestFlash(): String? = get("models?pageSize=200")?.let { pickFlash(it) }
 
     private fun get(path: String) = call(Request.Builder().url(BASE + path))
 
@@ -108,11 +116,12 @@ class ResultJudge(private val apiKey: () -> String) {
     private fun call(builder: Request.Builder): String? =
         client.newCall(builder.header("x-goog-api-key", apiKey()).build()).execute().use { r ->
             if (r.isSuccessful) r.body?.string() else {
-                val why = Regex("\"message\"\\s*:\\s*\"([^\"]{0,200})").find(r.body?.string().orEmpty())?.groupValues?.get(1)
-                Log.i(TAG, "No second opinion: HTTP ${r.code} ${SecretRedactor.redact(why.orEmpty())}")
+                val body = r.body?.string().orEmpty()
+                val asked = r.request.url.pathSegments.lastOrNull().orEmpty().substringBefore(':')
+                HelperModels.failed(asked, r.code, body)
+                val why = HelperModels.reason(body).ifEmpty { Regex("\"message\"\\s*:\\s*\"([^\"]{0,120})").find(body)?.groupValues?.get(1).orEmpty() }
+                Log.i(TAG, "No second opinion: HTTP ${r.code} $asked ${SecretRedactor.redact(why)}")
                 if (r.code == 404) model = null
-                // Overloaded or used up for today: a Lite model is better than no second look.
-                if ((r.code == 503 || r.code == 429) && model == BEST) model = "gemini-3.5-flash-lite"
                 if (r.code == 400) quick = false
                 null
             }
@@ -122,9 +131,6 @@ class ResultJudge(private val apiKey: () -> String) {
         private const val TAG = "SkyPilotService"
         private const val BASE = "https://generativelanguage.googleapis.com/v1beta/"
         private const val TIMEOUT_MS = 12_000L
-
-        /** Answers in about 3 s and was right far more often than the Lite models on the screens of finished tasks. */
-        private const val BEST = "gemini-3-flash-preview"
         private val client by lazy { SecureHttpClient.buildRestClient() }
         private val flash = Regex("^models/(gemini-(\\d+(?:\\.\\d+)?)-flash(-lite)?)$")
 

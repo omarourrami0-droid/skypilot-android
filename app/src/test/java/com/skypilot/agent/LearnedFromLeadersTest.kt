@@ -6,6 +6,7 @@ import com.skypilot.agent.control.LocalTime
 import com.skypilot.agent.control.PageText
 import com.skypilot.agent.control.SafetyGuard
 import com.skypilot.agent.live.Advisor
+import com.skypilot.agent.live.HelperModels
 import com.skypilot.agent.live.TaskDriver
 import com.skypilot.agent.live.TaskDriver.Reply
 import com.skypilot.agent.live.ToolDefinitions
@@ -89,6 +90,23 @@ class LearnedFromLeadersTest {
         assertNull("said once", d.refusal("tap", 0L))
         val looked = driver("Keep the last three and unfollow the rest").apply { onAction("tap", true); onReport(true, hasJudge = true); overrule("x"); onAction("see_screen", false) }
         assertNull(looked.refusal("tap", 0L))
+    }
+
+    @Test
+    fun `a free model that has used up its day is not asked again and again`() {
+        HelperModels.reset()
+        val first = HelperModels.ORDER.first()
+        val perDay = """{"error":{"details":[{"violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier","quotaValue":"20"}]}]}}"""
+        assertEquals("GenerateRequestsPerDayPerProjectPerModel-FreeTier 20", HelperModels.reason(perDay))
+        HelperModels.failed(first, 429, perDay, now = 0L)
+        assertFalse(HelperModels.isRested(first, now = 3_600_000L))
+        assertEquals(HelperModels.ORDER.drop(1), HelperModels.rested(now = 3_600_000L))
+        assertTrue(HelperModels.isRested(first, now = 4 * 3_600_000L))
+        HelperModels.failed(HelperModels.ORDER[1], 503, "", now = 0L)
+        assertTrue(HelperModels.isRested(HelperModels.ORDER[1], now = 60_000L))
+        HelperModels.failed(HelperModels.ORDER[2], 400, "", now = 0L)
+        assertTrue("a refused request says nothing about the model", HelperModels.isRested(HelperModels.ORDER[2], now = 1L))
+        HelperModels.reset()
     }
 
     @Test

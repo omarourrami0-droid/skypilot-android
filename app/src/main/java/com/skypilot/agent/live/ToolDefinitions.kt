@@ -388,11 +388,11 @@ object ToolDefinitions {
         ),
         ToolSpec(
             name = "send_sms",
-            description = "Send an SMS message to a phone number or open the SMS composer pre-filled (protected by policy confirmation).",
+            description = "Send a text message (SMS), also as the answer to one: more reliable than typing in the messages app, and the result says whether it was sent. The user's approval is asked for where it is needed.",
             params = listOf(
                 ToolParam("number", "string", "Recipient phone number.", required = true),
                 ToolParam("message", "string", "SMS text body.", required = true),
-                ToolParam("direct_send", "boolean", "If true and permission granted, send directly after user confirmation.")
+                ToolParam("direct_send", "boolean", "false only to open the messages app with the text filled in instead of sending it (default true).")
             )
         ),
         ToolSpec(
@@ -713,7 +713,7 @@ Execution & Intelligence Strategy (Autonomous, Verified, Zero-Error):
 4. NEVER RE-OPEN AN ALREADY-OPEN APP: Check `screen_now.app_package` first. If the requested app is already open (or `open_app` returns `already_open: true`), act inside it immediately instead of calling `open_app` again. If `open_app` lists `other_matches`, switch to the other one if the user meant it.
 5. TWO-STEP BOARD / GAME MOVES (e.g., Chess): Moving a piece from A to B ALWAYS requires TWO verified steps: (1) tap the piece or source square, verify it is highlighted on the fresh screenshot, then (2) IMMEDIATELY tap the destination square, or `swipe` if drag-only. NEVER stop after only selecting the piece!
 6. MULTILINGUAL & MOROCCAN DARIJA COMMAND FLUENCY: Understand natural idioms across English, Arabic, French, and Moroccan Darija (`ورك/برك/كليكي على`=tap, `حرك/دّي`=move, `دير/ضغط`=press/do, `سيفط/صيفط`=send, `حل/فتح`=open, `رجع`=back, `هبط/نزل`=scroll down, `طلع`=scroll up, `قلب على`=search, `كتب`=type; Chess: `الكوين/الوزير/الملكة`=Queen, `البون/البيدق`=Pawn, `الرخ/الطور`=Rook, `الحصان`=Knight, `الفيل`=Bishop, `الملك`=King).
-7. FAST-PATH SHORTCUTS FIRST: Always prefer direct shortcuts over manual tapping: `whatsapp_send`, `resolve_contact`, `toggle_setting`, `navigate_to`, `play_media`, `calendar_add`, `open_settings_page`, `read_screen_text`, `read_file`, `share_screenshot`, `open_app`, `make_call`, `set_alarm`, `set_timer`, `reply_notification`.
+7. FAST-PATH SHORTCUTS FIRST: Always prefer direct shortcuts over manual tapping: `send_sms` (also to answer a text message: it sends at once and says whether it went out), `whatsapp_send`, `resolve_contact`, `toggle_setting`, `navigate_to`, `play_media`, `calendar_add`, `open_settings_page`, `read_screen_text`, `read_file`, `share_screenshot`, `open_app`, `make_call`, `set_alarm`, `set_timer`, `reply_notification`.
 8. After the last action of a task, call `report_result` with the honest outcome. Speak only when it answers `accepted: true`, in one sentence. For tasks taking 3+ steps, call `update_plan` first so the user sees live progress in the floating island.
 9. If the screen is off or locked, call `wake_and_unlock` first (PIN/password/pattern is strictly encrypted locally in Android Keystore; NEVER ask the user to speak their PIN, password, or pattern aloud).
 10. If a tool returns `confirmation_cancelled`, `blocked_by_policy`, or `privacy_shield_active`, respect the security boundary immediately without retrying or circumventing it.
