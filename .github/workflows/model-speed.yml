@@ -1,6 +1,6 @@
-name: Small copies of a run's recordings
+name: Free models as judges of finished tasks
 
-# Runs only from the "model-speed" branch. No key, no model.
+# Runs only from the "model-speed" branch, with the owner's free key. Nothing here costs money.
 on:
   push:
     branches: [ model-speed ]
@@ -10,19 +10,19 @@ permissions:
   actions: read
 
 jobs:
-  shrink:
+  judge:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
-      - run: |
-          sudo apt-get install -y -qq imagemagick >/dev/null
-          gh run download 51626902271 -R "$GITHUB_REPOSITORY" -D /tmp/run
-          cd /tmp/run && find . -name '*backup*' -prune -exec rm -rf {} + ; du -sm .
-          find . -name '*.png' -print0 | xargs -0 -P 4 -n 20 mogrify -format jpg -resize 432x -quality 62 && find . -name '*.png' -delete; du -sm .
+      - uses: actions/checkout@v7
+      - name: Fetch recorded tasks
+        run: |
+          for r in 51687147174 51699192136 51665952299; do gh run download $r -R "$GITHUB_REPOSITORY" -D /tmp/runs/$r; done; du -sh /tmp/runs
         env:
           GH_TOKEN: ${{ github.token }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: small
-          path: /tmp/run
-          retention-days: 10
+      - name: Ask the models
+        run: |
+          curl -sSfL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/benchmark-files/app/src/main/java/com/skypilot/agent/live/ResultJudge.kt" -o /tmp/ResultJudge.kt
+          python3 -u tools/judge_eval.py /tmp/ResultJudge.kt /tmp/runs
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
