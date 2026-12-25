@@ -2,7 +2,9 @@ package com.skypilot.agent
 
 import android.graphics.Rect
 import com.skypilot.agent.accessibility.LiveTarget
+import com.skypilot.agent.accessibility.TypedText
 import com.skypilot.agent.accessibility.UiElement
+import com.skypilot.agent.accessibility.UiTreeExtractor
 import com.skypilot.agent.config.TrustLevel
 import com.skypilot.agent.control.DocumentAnalyzer
 import com.skypilot.agent.control.LoopDetector
@@ -278,5 +280,55 @@ class SecondRoundTest {
     fun `the rules name accounts, replies and units`() {
         val rules = ToolDefinitions.buildSystemInstruction("", false)
         listOf("SEVERAL ACCOUNTS IN ONE APP", "REPLY means", "would charge a saved card").forEach { assertTrue(it, rules.contains(it)) }
+    }
+
+    @Test
+    fun `a cursor behind a letter proves that the text is real`() {
+        assertTrue("the usual place after typing", TypedText.cursorProvesText(54, 54, 54))
+        assertTrue(TypedText.cursorProvesText(0, 54, 54))
+        assertFalse("a placeholder has the cursor in front of it", TypedText.cursorProvesText(0, 0, 7))
+        assertFalse("not known", TypedText.cursorProvesText(-1, -1, 7))
+        assertFalse(TypedText.cursorProvesText(0, 0, 0))
+    }
+
+    @Test
+    fun `a star is a switch, a tab is one of several`() {
+        val star = el(1, "Favorite", y = 300)
+        val home = el(2, "Home", y = 950).copy(selected = true)
+        val search = el(3, "Search", x = 700, y = 950)
+        assertFalse(LiveTarget.letGo(listOf(star, home), listOf(star.copy(selected = true), home)))
+        assertTrue(LiveTarget.letGo(listOf(home, search), listOf(home.copy(selected = false), search.copy(selected = true))))
+    }
+
+    @Test
+    fun `changing apps without doing anything in them is stopped`() {
+        val d = LoopDetector()
+        val apps = listOf("Files", "Mail", "Files", "Mail", "Files").map { d.recordAndEvaluate("open_app", "query=$it", 1, 30).status }
+        assertEquals(LoopDetector.Status.OK, apps[3])
+        assertTrue(apps[4] != LoopDetector.Status.OK)
+        val working = LoopDetector()
+        assertTrue((0..9).all { working.recordAndEvaluate(if (it % 2 == 0) "open_app" else "read_screen_text", "query=${it % 4}", it, 30).status == LoopDetector.Status.OK })
+    }
+
+    @Test
+    fun `one small judge alone does not open finished work again because of a number`() {
+        fun v(kind: String, by: String = "gemini-3.1-flash-lite", done: Boolean = false) = ResultJudge.Verdict(done, "x", kind, by)
+        assertFalse(ResultJudge.stands(v("wrong_answer"), null, counted = false))
+        assertFalse("the answer has been counted from all the screens", ResultJudge.stands(v("wrong_answer"), v("wrong_answer"), counted = true))
+        assertTrue(ResultJudge.stands(v("wrong_answer"), v("wrong_answer"), counted = false))
+        assertFalse(ResultJudge.stands(v("wrong_answer"), v("never_done"), counted = false))
+        assertTrue(ResultJudge.stands(v("wrong_answer", by = "gemini-3-flash-preview"), null, counted = false))
+        assertTrue(ResultJudge.stands(v("wrong_on_screen"), null, counted = true))
+        assertFalse(ResultJudge.stands(v("not_visible"), null, counted = false))
+        assertTrue(ResultJudge.stands(v("never_done"), null, counted = false))
+        assertFalse(ResultJudge.stands(v("never_done"), v("", done = true), counted = false))
+    }
+
+    @Test
+    fun `of two pages on a pile the one drawn later lies on top`() {
+        assertTrue(UiTreeExtractor.liesAbove(listOf(0, 1, 3, 1), listOf(0, 1, 2, 9)))
+        assertFalse(UiTreeExtractor.liesAbove(listOf(0, 1, 2, 9), listOf(0, 1, 3, 1)))
+        assertTrue("inside the other one", UiTreeExtractor.liesAbove(listOf(0, 1, 2), listOf(0, 1)))
+        assertFalse(UiTreeExtractor.liesAbove(listOf(0, 1), listOf(0, 1)))
     }
 }

@@ -34,6 +34,10 @@ object LiveTarget {
     /** Number [n] of [inOrder]. 0 is often only filled in for "the one": then a button comes before a heading with the same words. */
     fun number(n: Int, inOrder: List<UiElement>): UiElement? = if (n == 0) inOrder.firstOrNull { it.clickable } ?: inOrder.firstOrNull() else inOrder.getOrNull(n)
 
+    /** Whether something that was chosen before is still there and no longer chosen. */
+    fun letGo(before: List<UiElement>, after: List<UiElement>): Boolean =
+        before.any { b -> (b.selected || b.checked == true) && sameControl(b, after)?.let { !it.selected && it.checked != true } == true }
+
     /**
      * The best matches as a person counts them: from top to bottom, those in the list before those in a toolbar, and a button and
      * the words on it as one.

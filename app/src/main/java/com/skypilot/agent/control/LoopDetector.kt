@@ -30,6 +30,7 @@ class LoopDetector(private val windowSize: Int = 8) {
     private var lastOpenAppKey = ""
     private var consecutiveOpenAppCount = 0
     private var sameTarget = 0
+    private val recentTools = ArrayDeque<String>()
     private var lastTool = ""
     private var lastArgs = ""
 
@@ -46,6 +47,7 @@ class LoopDetector(private val windowSize: Int = 8) {
         lastOpenAppKey = ""
         consecutiveOpenAppCount = 0
         sameTarget = 0
+        recentTools.clear()
     }
 
     private companion object {
@@ -59,6 +61,15 @@ class LoopDetector(private val windowSize: Int = 8) {
         screenHash: Int,
         elementCount: Int = -1
     ): Verdict {
+        // From one app to the other and back, with nothing done in either: the way on is unknown, and changing apps will not show it.
+        if (tool !in setOf("update_plan", "report_result")) {
+            recentTools.addLast(tool)
+            while (recentTools.size > 7) recentTools.removeFirst()
+            if (tool == "open_app" && recentTools.count { it == "open_app" } >= 5) {
+                recentTools.clear()
+                return escalate("You go back and forth between apps without doing anything in them. Stay in the one where the next part has to be done and look for the way there: its menus, its settings, a long press, its search.", screenHash)
+            }
+        }
         if (tool == "open_app") {
             val normalizedKey = argsKey.trim().lowercase()
             if (normalizedKey.isNotEmpty() && normalizedKey == lastOpenAppKey) {

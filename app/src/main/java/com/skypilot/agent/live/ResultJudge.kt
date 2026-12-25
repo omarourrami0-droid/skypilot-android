@@ -30,7 +30,10 @@ class ResultJudge(private val apiKey: () -> String) {
         val onlyUnseen: Boolean get() = kind == NOT_VISIBLE
 
         /** Nothing on the picture is wrong, something is said to be missing altogether: one weak voice is not enough for that. */
-        val needsSecondVoice: Boolean get() = kind == NEVER_DONE
+        val needsSecondVoice: Boolean get() = kind == NEVER_DONE || kind == WRONG_ANSWER
+
+        /** The small models judge quickly and count badly: one of them once talked the assistant out of a right answer. */
+        val byLite: Boolean get() = "lite" in by
     }
 
     @Volatile
@@ -145,7 +148,19 @@ class ResultJudge(private val apiKey: () -> String) {
         private const val TIMEOUT_MS = 12_000L
         const val NOT_VISIBLE = "not_visible"
         const val NEVER_DONE = "never_done"
-        private val KINDS = listOf("wrong_on_screen", "wrong_answer", NEVER_DONE, NOT_VISIBLE)
+        const val WRONG_ANSWER = "wrong_answer"
+        private val KINDS = listOf("wrong_on_screen", WRONG_ANSWER, NEVER_DONE, NOT_VISIBLE)
+
+        /**
+         * Whether an objection to finished work is worth opening it again. [other] is a second judge, null when none could answer.
+         * [counted]: other models have counted this answer separately, from all the screens and not only the last one.
+         */
+        fun stands(first: Verdict, other: Verdict?, counted: Boolean): Boolean = when {
+            first.onlyUnseen -> false
+            first.kind == WRONG_ANSWER -> !counted && (if (other == null) !first.byLite else !other.done && other.kind == WRONG_ANSWER)
+            first.kind == NEVER_DONE -> other == null || !other.done && !other.onlyUnseen
+            else -> true
+        }
         private val client by lazy { SecureHttpClient.buildRestClient() }
         private val flash = Regex("^models/(gemini-(\\d+(?:\\.\\d+)?)-flash(-lite)?)$")
 

@@ -141,6 +141,8 @@ class PhoneToolExecutor(
         taskNotes = ""
         writtenOnce.clear()
         doubted.clear()
+        switchedOn.clear()
+        leftOn = ""
         pickedFile = null
         synchronized(lastPictures) { lastPictures.clear() }
         loopDetector.reset()
@@ -155,6 +157,8 @@ class PhoneToolExecutor(
         taskNotes = ""
         writtenOnce.clear()
         doubted.clear()
+        switchedOn.clear()
+        leftOn = ""
         pickedFile = null
         synchronized(lastPictures) { lastPictures.clear() }
         replans = 0
@@ -619,21 +623,26 @@ class PhoneToolExecutor(
         earlyShot = SystemClock.uptimeMillis() to shots.async { a11y.captureScreenSmart(onHudHideForCapture) }
     }
 
-    /** The screen a touch has led to, also when it comes late. */
-    private suspend fun screenAfterTouch(a11y: SkyPilotAccessibilityService, beforeHash: Int, touchedAt: Long): ScreenSnapshot {
+    /** The screen a touch has led to, also when it comes late. [button]: something that can be pressed was touched. */
+    private suspend fun screenAfterTouch(a11y: SkyPilotAccessibilityService, beforeHash: Int, touchedAt: Long, button: Boolean = true): ScreenSnapshot {
         settleAndShoot(a11y)
         var now = a11y.extractSnapshot()
-        if (now.structuralHash == beforeHash && a11y.awaitLateAnswer(touchedAt)) {
-            settleAndShoot(a11y)
-            now = a11y.extractSnapshot()
-        }
         if (now.packageName == "unknown") return drawnScreen(a11y)
-        // The screen has gone dark, but what is to appear on it has not: a question of the phone was once answered blindly by the next touch.
-        if (now.structuralHash == beforeHash && hasDarkened()) {
-            val windowsBefore = a11y.appWindowIds()
-            withTimeoutOrNull(1_600L) { while (a11y.appWindowIds() == windowsBefore && a11y.extractSnapshot().structuralHash == beforeHash) delay(120) }
+        if (now.structuralHash != beforeHash) return now
+        // A button was pressed and nothing is different: another app's window, a file picker for one, often needs another second or two. A model
+        // that is told "nothing changed" at that moment opens something else over it. Where the picture has changed, the answer is already there.
+        val veiled = hasDarkened()
+        val answered = a11y.lastClickSeenAt >= touchedAt
+        if (!veiled && (!button && !answered || pictureMoved())) return now
+        val windowsBefore = a11y.appWindowIds()
+        val more = withTimeoutOrNull(if (veiled) 2_200L else 1_700L) {
+            while (a11y.appWindowIds() == windowsBefore && a11y.extractSnapshot().structuralHash == beforeHash) delay(120)
+            true
+        }
+        if (more == true) {
             settleAndShoot(a11y)
             now = a11y.extractSnapshot()
+            if (now.packageName == "unknown") return drawnScreen(a11y)
         }
         return now
     }
@@ -643,6 +652,13 @@ class PhoneToolExecutor(
         val before = lastPicture ?: return false
         val shot = earlyShot?.second?.await() ?: return false
         return onlyDarker(before, greyCopy(shot))
+    }
+
+    /** Whether the picture just taken differs from the last one by more than a button that is held down. */
+    private suspend fun pictureMoved(): Boolean {
+        val before = lastPicture ?: return false
+        val now = greyCopy(earlyShot?.second?.await() ?: return false)
+        return now.indices.count { abs(now[it] - before[it]) > 22 } > now.size / 25
     }
 
     /** One window has gone and the next has not drawn anything yet: a picture of that moment shows an empty screen. */
@@ -677,11 +693,29 @@ class PhoneToolExecutor(
     private fun JSONObject.putLoading(drawn: Boolean): JSONObject =
         if (drawn) this else put("still_loading", true).put("next", "It is open but still loading. If the picture shows nothing useful yet, use wait_seconds; do not open it a second time.")
 
+    /** Stars, ticks and follows this task has put on, by the name of the control. */
+    private val switchedOn = java.util.Collections.synchronizedSet(HashSet<String>())
+    private var leftOn = ""
+
+    /** A model that does "all of them" meets its own finished ones again and switches them off. Said once for each; whoever means it calls again. */
+    private fun alreadyOn(el: UiElement): String? {
+        val place = "${el.primaryLabel()}@${el.normCenterX / 10},${el.normCenterY / 10}"
+        if (!el.selected && el.checked != true || switchKey(el) !in switchedOn || leftOn == place) return null
+        leftOn = place
+        return "Nothing was touched: this '${el.primaryLabel().take(40)}' is on already, and touching it would switch it off again. Go on with one that is not on; there may be more further down."
+    }
+
+    private fun switchKey(el: UiElement) = "${el.viewId}|${el.className}|" + el.contentDesc.ifEmpty { if (el.viewId.isEmpty()) el.text else "" }
+
     /** What a touch has switched. A model does not see a small star change, and pressed it again. */
-    private fun JSONObject.putSwitched(before: UiElement, after: ScreenSnapshot): JSONObject {
+    private fun JSONObject.putSwitched(before: UiElement, screenBefore: ScreenSnapshot, after: ScreenSnapshot): JSONObject {
+        if (after.packageName != screenBefore.packageName) return this
         val now = LiveTarget.sameControl(before, after.elements) ?: return this
         if (now.selected != before.selected) put("now_selected", now.selected)
         if (now.checked != before.checked && now.checked != null) put("now_checked", now.checked)
+        // One of several, like a tab: choosing it has let another one go. Pressing it again does something else than switching it off.
+        val oneOfSeveral = LiveTarget.letGo(screenBefore.elements, after.elements)
+        if (!oneOfSeveral && (now.selected && !before.selected || now.checked == true && before.checked == false)) switchedOn.add(switchKey(before))
         if (before.selected && !now.selected || before.checked == true && now.checked == false) put("switched", "This was on before and is off now.")
         return this
     }
@@ -1156,6 +1190,7 @@ class PhoneToolExecutor(
             )
         }
 
+        if (!longPress) alreadyOn(el)?.let { return visualError(req, a11y, it) }
         enforceTapTargetConfirmation(req, el.primaryLabel(), el.viewId, a11y)?.let { return it }
 
         val (cx, cy) = a11y.touchPoint(el) ?: return hiddenOutcome(req, a11y, el)
@@ -1173,7 +1208,7 @@ class PhoneToolExecutor(
             a11y.tapPx(cx.toFloat(), cy.toFloat(), if (longPress) 750L else 60L)
         }
 
-        var afterSnap = screenAfterTouch(a11y, snap.structuralHash, touchedAt)
+        var afterSnap = screenAfterTouch(a11y, snap.structuralHash, touchedAt, button = el.clickable && !el.editable && !el.selected)
         var changed = afterSnap.structuralHash != snap.structuralHash
         var usedFallbackClick = false
 
@@ -1213,7 +1248,7 @@ class PhoneToolExecutor(
                 .put("used_epoch", snap.epoch)
                 .put("label", el.primaryLabel())
                 .put("touched", el.primaryLabel().take(60))
-                .putSwitched(el, afterSnap)
+                .putSwitched(el, snap, afterSnap)
                 .put("auto_recovered_by_label", autoRecoveredByLabel)
                 .apply { if (autoRecoveredByLabel && driftedOriginalLabel.isNotEmpty()) put("drifted_id_label", driftedOriginalLabel) }
                 .put("used_fallback_click", usedFallbackClick)
@@ -1225,6 +1260,13 @@ class PhoneToolExecutor(
     }
 
     /** Shows the row of the icon enlarged, so that the next touch can be a certain one. */
+    /** A mail app's "Send" is often only a drawing: where the drawings are saves guessing at coordinates. */
+    private fun namelessIcons(snap: ScreenSnapshot): String {
+        val icons = snap.elements.filter { it.isUnnamedIcon() && it.normRight - it.normLeft < 200 }.take(10)
+        return if (icons.isEmpty()) "" else " There are icons without a name, at " + icons.joinToString { "(${it.normCenterX}, ${it.normCenterY})" } +
+            ". If it is one of them, decide by the drawing in the picture (zoom shows it larger) and use tap(x, y) with exactly these numbers."
+    }
+
     private fun iconsBeside(snap: ScreenSnapshot, el: UiElement) = snap.elements.filter { it.isUnnamedIcon() && abs(it.normCenterY - el.normCenterY) < 30 }.sortedBy { it.normCenterX }
 
     private suspend fun unnamedIconOutcome(req: ToolCallRequest, a11y: SkyPilotAccessibilityService, snap: ScreenSnapshot, el: UiElement, wanted: String): ToolCallOutcome {
@@ -1326,7 +1368,7 @@ class PhoneToolExecutor(
                 inlineJpegBytes = freshJpeg,
                 resultJson = JSONObject()
                     .put("ok", false)
-                    .put("error", "No visible element matching '$query' found on screen. Inspect the fresh screenshot and visible labels.")
+                    .put("error", "No visible element matching '$query' found on screen. Inspect the fresh screenshot and visible labels." + namelessIcons(freshSnap))
                     .put("visible_sample", JSONArray(nearby))
                     .put("screenshot_attached", freshJpeg != null)
                     .put("screen_now", screenPayload(freshSnap, diff = false))
@@ -1340,6 +1382,7 @@ class PhoneToolExecutor(
             req, a11y, "Nothing was touched: there are only ${inOrder.size} matches for '$query' on this screen, counted from 0: " +
                 inOrder.take(12).mapIndexed { i, m -> "$i '${m.primaryLabel().take(30)}' at y=${m.normCenterY}" }.joinToString("; ") + ". Scroll if the one you want is further down."
         )
+        if (!longPress) alreadyOn(el)?.let { return visualError(req, a11y, it) }
         enforceTapTargetConfirmation(req, el.primaryLabel(), el.viewId, a11y)?.let { return it }
         val (cx, cy) = a11y.touchPoint(el) ?: return hiddenOutcome(req, a11y, el)
 
@@ -1355,7 +1398,7 @@ class PhoneToolExecutor(
             a11y.tapPx(cx.toFloat(), cy.toFloat(), if (longPress) 750L else 60L)
         }
 
-        var afterSnap = screenAfterTouch(a11y, beforeSnap.structuralHash, touchedAt)
+        var afterSnap = screenAfterTouch(a11y, beforeSnap.structuralHash, touchedAt, button = el.clickable && !el.editable && !el.selected)
         var changed = afterSnap.structuralHash != beforeSnap.structuralHash
         var usedFallbackClick = false
 
@@ -1393,7 +1436,7 @@ class PhoneToolExecutor(
                 .put("query", query)
                 .put("matched_label", el.primaryLabel())
                 .put("match_count", if (counted) inOrder.size else matches.size)
-                .putSwitched(el, afterSnap)
+                .putSwitched(el, beforeSnap, afterSnap)
                 .put("tapped_norm", "(${el.normCenterX},${el.normCenterY})")
                 .put("used_fallback_click", usedFallbackClick)
                 .put("screen_changed", changed)
@@ -1413,9 +1456,11 @@ class PhoneToolExecutor(
         val a11y = SkyPilotAccessibilityService.instance
             ?: return errorOutcome(req, "Accessibility service is not enabled.")
         val (xPx, yPx) = a11y.normToPx(xNorm, yNorm)
-        val hitEl = elementAt(a11y.extractSnapshot(), xPx, yPx)
+        val beforeSnap = a11y.extractSnapshot()
+        val hitEl = elementAt(beforeSnap, xPx, yPx)
+        hitEl?.let { on -> alreadyOn(on)?.let { return visualError(req, a11y, it) } }
         enforceTapTargetConfirmation(req, hitEl?.primaryLabel().orEmpty(), hitEl?.viewId.orEmpty(), a11y)?.let { return it }
-        val beforeHash = a11y.lastSnapshot?.structuralHash ?: 0
+        val beforeHash = beforeSnap.structuralHash
 
         if (prefs.aimReticleEnabled) {
             onPreTapAim(xPx.toFloat(), yPx.toFloat(), "")
@@ -1429,7 +1474,7 @@ class PhoneToolExecutor(
             else -> a11y.tapPx(xPx.toFloat(), yPx.toFloat())
         }
 
-        val afterSnap = screenAfterTouch(a11y, beforeHash, touchedAt)
+        val afterSnap = screenAfterTouch(a11y, beforeHash, touchedAt, button = hitEl != null && hitEl.clickable && !hitEl.editable && !hitEl.selected)
         val changed = afterSnap.structuralHash != beforeHash
         val postJpeg = capturePostActionFrame(afterSnap)
         val payload = screenPayload(afterSnap)
@@ -1450,7 +1495,7 @@ class PhoneToolExecutor(
                 .put("ok", ok)
                 .put("verified", ok && changed)
                 .put("tapped_norm", "($xNorm,$yNorm)")
-                .apply { hitEl?.let { put("touched", if (it.isUnnamedIcon()) "icon without a name at $xNorm,$yNorm" else it.primaryLabel().take(60)) } }
+                .apply { hitEl?.let { put("touched", if (it.isUnnamedIcon()) "icon without a name at $xNorm,$yNorm" else it.primaryLabel().take(60)).putSwitched(it, beforeSnap, afterSnap) } }
                 .put("screen_changed", changed)
                 .put("screenshot_attached", postJpeg != null)
                 .put("screen_now", payload),
@@ -2519,7 +2564,7 @@ class PhoneToolExecutor(
             pickedFile != null && (wanted.isEmpty() || pickedFile!!.first.equals(wanted, ignoreCase = true)) -> null
             wanted.isEmpty() -> (if (waiting?.isCompleted == true) waiting.await() else null) ?: return errorOutcome(req, "Give the name of the file.")
             else -> pickFile(a11y, wanted) ?: return visualError(
-                req, a11y, "'$wanted' is not in the folder the file picker opened. If the picker is still open, go to the right folder there (menu at the top left, or its search), " +
+                req, a11y, "'$wanted' was not found in the storage. If the picker is still open, look for the right folder there (menu at the top left), " +
                     "tap the file, and call read_file without a name: that gives you its contents. If the file does not exist, press back."
             )
         }
@@ -2566,18 +2611,26 @@ class PhoneToolExecutor(
         // The picker comes up empty and fills a second or two later: an empty list is no answer yet.
         fun files() = a11y.extractSnapshot().elements.count { it.primaryLabel().contains(Regex("\\.[A-Za-z0-9]{2,5}\\b")) }
         for (i in 0 until 40) if (files() > 0) break else delay(150)
-        for (page in 0 until MAX_PAGES) {
+        fun row() = a11y.findElementsByText(wanted, exact = false).filter { !it.editable }.minByOrNull { abs(it.primaryLabel().length - wanted.length) }
+        suspend fun press(el: UiElement) = a11y.touchPoint(el)?.let { (x, y) -> a11y.tapPx(x.toFloat(), y.toFloat()) }
+        for (page in 0 until 3) {
             a11y.settle(firstMs = 250L)
-            val row = a11y.findElementsByText(wanted, exact = false).filter { !it.editable }.minByOrNull { abs(it.primaryLabel().length - wanted.length) }
-            if (row != null) {
-                val (x, y) = a11y.touchPoint(row) ?: return null
-                a11y.tapPx(x.toFloat(), y.toFloat())
-                return withTimeoutOrNull(5_000L) { answer.await() }
-            }
+            row()?.let { press(it); return withTimeoutOrNull(5_000L) { answer.await() } }
             if (!a11y.scrollPage("down")) {
                 delay(600)
-                if (!a11y.scrollPage("down")) return null
+                if (!a11y.scrollPage("down")) break
             }
+        }
+        // Not in this folder: the picker's own search goes through the whole storage.
+        val search = a11y.findNodeByResourceOrLabel("option_menu_search", null) ?: return null
+        if (!search.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return null
+        delay(500)
+        if (!a11y.typeIntoFocusedField(wanted, clearFirst = true, submit = true).ok) return null
+        // It may first offer the words themselves as an earlier search: pressing those starts it, pressing the file gives it back.
+        for (attempt in 1..3) {
+            a11y.settle(firstMs = 700L)
+            press(row() ?: continue)
+            withTimeoutOrNull(1_800L) { answer.await() }?.let { return it }
         }
         return null
     }
@@ -2746,6 +2799,17 @@ class PhoneToolExecutor(
         return true
     }
 
+    /** "Email" is what an app does, not what it is called: the phone knows which one does it. */
+    private fun appOfKind(word: String): String? {
+        val kind = APP_KINDS.entries.firstOrNull { (words, _) -> word in words }?.value ?: return null
+        val wanted = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, kind)
+        return try {
+            context.packageManager.queryIntentActivities(wanted, 0).firstOrNull()?.activityInfo?.packageName
+        } catch (_: RuntimeException) {
+            null
+        }
+    }
+
     private suspend fun handleOpenApp(req: ToolCallRequest): ToolCallOutcome {
         val rawQuery = req.arguments.optString("query").trim()
         if (rawQuery.isEmpty()) return errorOutcome(req, "Missing app query.")
@@ -2772,7 +2836,8 @@ class PhoneToolExecutor(
                 .thenBy { it.second.label.length }
         )
 
-        if (ranked.isEmpty()) {
+        val byKind = if (ranked.isEmpty()) appOfKind(normalized)?.let { pkg -> allApps.firstOrNull { it.packageName == pkg } } else null
+        if (ranked.isEmpty() && byKind == null) {
             val sample = allApps.map { it.label }.sorted().take(24)
             return errorOutcome(
                 req,
@@ -2780,7 +2845,7 @@ class PhoneToolExecutor(
             )
         }
 
-        val (pkg, label) = ranked.first().second
+        val (pkg, label) = byKind ?: ranked.first().second
         val otherMatches = JSONArray()
         ranked.drop(1).take(4).forEach { (_, entry) ->
             otherMatches.put(JSONObject().put("name", entry.label).put("package", entry.packageName))
@@ -2810,7 +2875,11 @@ class PhoneToolExecutor(
             )
         }
 
-        val launch = pm.getLaunchIntentForPackage(pkg)?.apply {
+        // The Files app opens at whatever was looked at last, mostly a filtered view. Its storage shows all real folders, and its search finds everything.
+        val storage = if (!pkg.endsWith(".documentsui")) null else Intent(Intent.ACTION_VIEW).setPackage(pkg)
+            .setDataAndType(android.provider.DocumentsContract.buildRootUri("com.android.externalstorage.documents", "primary"), android.provider.DocumentsContract.Root.MIME_TYPE_ITEM)
+            .takeIf { it.resolveActivity(pm) != null }
+        val launch = (storage ?: pm.getLaunchIntentForPackage(pkg))?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         }
         val launched = if (launch != null) {
@@ -3354,10 +3423,23 @@ class PhoneToolExecutor(
 
         private const val OWN_SCREEN_NOTE = "This is SkyPilot's own screen, not the app the user asked about, and its content stays hidden. Nothing is " +
             "blocked: open the app or page the task needs. If you were already there, you left it with one 'back' too many."
-        private const val FILES_APP = "Images, Videos, Audio, Documents and Recent are only filtered views, and a search inside them misses files. All real folders are under the phone's own name " +
-            "at the bottom of the menu at the top left. To take several files, long-press the first and then tap the others. If the title stays at '1 selected', this picker takes one file at a time: " +
+        private const val FILES_APP = "The phone's storage with all real folders is what open_app shows first; it is also in the menu at the top left, at the bottom under the phone's own name. " +
+            "Images, Videos, Audio, Documents and Recent in that menu are only filtered views, and a search inside them misses files. To take several files, long-press the first and then tap the others. If the title stays at '1 selected', this picker takes one file at a time: " +
             "take one, then attach the next one separately."
         private const val WAY_BACK_MS = 2_500L
+
+        private val APP_KINDS = mapOf(
+            setOf("email", "e mail", "mail", "mail app", "email app", "بريد", "البريد", "ايميل", "الايميل", "courriel", "correo", "邮件", "邮箱") to Intent.CATEGORY_APP_EMAIL,
+            setOf("browser", "internet", "web browser", "متصفح", "المتصفح", "navigateur", "navegador", "浏览器") to Intent.CATEGORY_APP_BROWSER,
+            setOf("calendar", "التقويم", "تقويم", "calendrier", "calendario", "日历") to Intent.CATEGORY_APP_CALENDAR,
+            setOf("contacts", "جهات الاتصال", "contactos", "联系人", "通讯录") to Intent.CATEGORY_APP_CONTACTS,
+            setOf("gallery", "photos", "pictures", "المعرض", "الصور", "galerie", "galeria", "图库", "相册") to Intent.CATEGORY_APP_GALLERY,
+            setOf("maps", "map", "الخرائط", "خرائط", "cartes", "mapas", "地图") to Intent.CATEGORY_APP_MAPS,
+            setOf("messages", "sms", "text messages", "الرسائل", "رسائل", "mensajes", "短信", "信息") to Intent.CATEGORY_APP_MESSAGING,
+            setOf("music", "الموسيقى", "موسيقى", "musique", "musica", "音乐") to Intent.CATEGORY_APP_MUSIC,
+            setOf("calculator", "الحاسبة", "الة حاسبة", "calculatrice", "calculadora", "计算器") to Intent.CATEGORY_APP_CALCULATOR,
+            setOf("app store", "play store", "store", "المتجر", "متجر التطبيقات", "应用商店") to Intent.CATEGORY_APP_MARKET
+        ).mapKeys { (words, _) -> words.map { UiTreeExtractor.normalizeSearchText(it) }.toSet() }
 
         private val saveWords = setOf("save", "done", "enregistrer", "terminé", "termine", "guardar", "listo", "speichern", "fertig", "salvar", "salva", "حفظ", "تم", "保存", "完成")
             .map { UiTreeExtractor.normalizeSearchText(it) }.toSet()

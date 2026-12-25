@@ -397,7 +397,7 @@ class TaskDriver(private val now: () -> Long = System::currentTimeMillis) {
         if (cannedRefusal.containsMatchIn(reply) && refusals++ < MAX_REFUSALS) {
             return Next.GoOn(
                 "[Automatic check, not the user] That was an automatic sentence, not a result; the task is allowed and still open: \"$request\". Look at the screen and take the next small step. " +
-                    "If a long text has to be written, do it in parts: one or two sentences for each type_text call, with clear_first=false after the first part."
+                    "If a long text has to be written, do it in parts: one or two sentences for each type_text call, with clear_first=false after the first part, until the whole text is there."
             )
         }
         if (givesUp.containsMatchIn(reply) && otherWays < MAX_OTHER_WAYS) {

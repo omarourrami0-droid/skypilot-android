@@ -205,6 +205,38 @@ object UiTreeExtractor {
 
     private const val MAX_ELEMENTS = 128
     private const val MIN_SEEN_PX = 14
+    private const val WEB_PAGE = "android.webkit.WebView"
+
+    /**
+     * Web pages that lie under another one. Some apps keep every page they have opened on a pile, and the phone reports all of them as
+     * visible: the products of a shop's home page were touched through the cart that covered it. Found anew with every snapshot.
+     */
+    @Volatile
+    var covered: Set<AccessibilityNodeInfo> = emptySet()
+        private set
+
+    fun isCovered(node: AccessibilityNodeInfo): Boolean = covered.isNotEmpty() && node.className == WEB_PAGE && node in covered
+
+    private fun coveredAmong(pages: List<AccessibilityNodeInfo>): Set<AccessibilityNodeInfo> {
+        class Page(val node: AccessibilityNodeInfo) {
+            val area = Rect().also { node.getBoundsInScreen(it) }
+            val order = generateSequence(node) { it.parent }.take(40).map { it.drawingOrder }.toList().asReversed()
+        }
+        val all = pages.map { Page(it) }
+        return all.filter { low -> all.any { high -> high !== low && liesAbove(high.order, low.order) && covers(high.area, low.area) } }.map { it.node }.toSet()
+    }
+
+    /** Compares the way from the window down to two views: where they part, the one drawn later lies on top. */
+    fun liesAbove(a: List<Int>, b: List<Int>): Boolean {
+        for (i in 0 until minOf(a.size, b.size)) if (a[i] != b[i]) return a[i] > b[i]
+        return a.size > b.size
+    }
+
+    private fun covers(high: Rect, low: Rect): Boolean {
+        val both = Rect(high)
+        if (low.isEmpty || !both.intersect(low)) return false
+        return both.width().toLong() * both.height() >= low.width().toLong() * low.height() * 4 / 5
+    }
     private const val OWN_PACKAGE = "com.skypilot.agent"
 
     private val arabicDiacriticsRegex = Regex("[\\u064B-\\u065F\\u0670\\u0640]")
@@ -372,7 +404,7 @@ object UiTreeExtractor {
 
         fun walk(node: AccessibilityNodeInfo, depth: Int, inList: Boolean, frame: Rect) {
             if (depth > 40 || scored.size >= 64) return
-            if (!node.isVisibleToUser) return
+            if (!node.isVisibleToUser || isCovered(node)) return
 
             val whole = Rect().also { node.getBoundsInScreen(it) }
             val rect = visiblePart(whole, frame)
@@ -463,7 +495,7 @@ object UiTreeExtractor {
      * The part of [whole] that can be seen in [frame], empty when that is only an edge. A web page names everything below the fold, too: a shop's
      * "Delete" far down in the cart was touched where the bar at the bottom lies, and then counted as pressed.
      */
-    private fun visiblePart(whole: Rect, frame: Rect): Rect {
+    fun visiblePart(whole: Rect, frame: Rect): Rect {
         val part = Rect(whole)
         if (!part.intersect(frame)) return Rect()
         val cut = part.width() < whole.width() || part.height() < whole.height()
@@ -471,8 +503,8 @@ object UiTreeExtractor {
     }
 
     /** What is drawn in a list or a web page ends at its edges. A frame of no size says nothing, some apps report that by mistake. */
-    private fun frameInside(node: AccessibilityNodeInfo, whole: Rect, frame: Rect): Rect {
-        if (!node.isScrollable && node.className != "android.webkit.WebView") return frame
+    fun frameInside(node: AccessibilityNodeInfo, whole: Rect, frame: Rect): Rect {
+        if (!node.isScrollable && node.className != WEB_PAGE) return frame
         val inner = Rect(whole)
         return if (inner.intersect(frame) && inner.width() > MIN_SEEN_PX && inner.height() > MIN_SEEN_PX) inner else frame
     }
@@ -601,8 +633,18 @@ object UiTreeExtractor {
         val (roots, detectedPkg) = collectVisibleRoots(windows, activeRoot, w, h, includeOwnPackage)
 
         val rawNodes = ArrayList<UiElement>(MAX_ELEMENTS * 2)
+        val pages = ArrayList<AccessibilityNodeInfo>(2)
+        covered = emptySet()
         for (root in roots) {
-            traverse(root, w, h, rawNodes, sensitiveRects, seenBounds, depth = 0, frame = Rect(0, 0, w, h))
+            traverse(root, w, h, rawNodes, sensitiveRects, seenBounds, depth = 0, frame = Rect(0, 0, w, h), pages = pages)
+        }
+        if (pages.size > 1) {
+            covered = coveredAmong(pages)
+            if (covered.isNotEmpty()) {
+                rawNodes.clear()
+                seenBounds.clear()
+                for (root in roots) traverse(root, w, h, rawNodes, sensitiveRects, seenBounds, depth = 0, frame = Rect(0, 0, w, h), pages = null)
+            }
         }
 
         // Balanced zone-preserving selection so bottom buttons (Send / Nav Bar / FAB) NEVER get truncated!
@@ -661,7 +703,7 @@ object UiTreeExtractor {
         // A row often repeats its children's words. Two rows with the same words are two rows, though: somebody may be counting them.
         fun walk(node: AccessibilityNodeInfo, depth: Int, above: String) {
             if (depth > 36 || sb.length >= maxChars) return
-            if (!node.isVisibleToUser) return
+            if (!node.isVisibleToUser || isCovered(node)) return
             var words = above
             if (!isSensitiveNode(node)) {
                 val t = sanitizeUntrustedUiText(node.text?.toString().orEmpty())
@@ -744,10 +786,17 @@ object UiTreeExtractor {
         sensitiveOut: MutableList<Rect>,
         seen: MutableSet<String>,
         depth: Int,
-        frame: Rect
+        frame: Rect,
+        pages: MutableList<AccessibilityNodeInfo>?
     ): Boolean {
-        if (depth > 34 || out.size >= MAX_ELEMENTS * 3) return false
-        if (!node.isVisibleToUser) return false
+        if (depth > 34 || !node.isVisibleToUser) return false
+        if (node.className == WEB_PAGE) {
+            if (isCovered(node)) return false
+            pages?.add(node)
+        }
+        // Enough collected: from here on only for the other pages of a pile, because the last one is the one on top.
+        val full = out.size >= MAX_ELEMENTS * 3
+        if (full && pages == null) return false
         var place = -1
 
         val whole = Rect().also { node.getBoundsInScreen(it) }
@@ -775,7 +824,7 @@ object UiTreeExtractor {
         }
 
         val hasSemanticContent = text.isNotEmpty() || desc.isNotEmpty() || hint.isNotEmpty()
-        val shouldInclude = inScreen && (
+        val shouldInclude = !full && inScreen && (
             clickable || editable || (hasSemanticContent && rect.width() < screenW * 0.98f)
         )
 
@@ -825,7 +874,7 @@ object UiTreeExtractor {
         val count = node.childCount
         for (i in 0 until count) {
             val child = try { node.getChild(i) } catch (_: Throwable) { null } ?: continue
-            if (traverse(child, screenW, screenH, out, sensitiveOut, seen, depth + 1, inner)) chosenInside = true
+            if (traverse(child, screenW, screenH, out, sensitiveOut, seen, depth + 1, inner, if (node.className == WEB_PAGE) null else pages)) chosenInside = true
         }
         if (chosenInside && clickable && place >= 0) out[place] = out[place].copy(selected = true)
         return !clickable && (chosenInside || node.isSelected)

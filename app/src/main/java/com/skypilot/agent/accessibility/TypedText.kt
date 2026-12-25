@@ -17,6 +17,9 @@ object TypedText {
         }
     }
 
+    /** A cursor or a selection behind the first letter stands in text that exists, not in front of a grey placeholder. */
+    fun cursorProvesText(start: Int, end: Int, length: Int): Boolean = length > 0 && maxOf(start, end) in 1..length
+
     private val unit = Regex("^(\\d+)\\s*[,،]?\\s*(?:hours?|minutes?|seconds?|h|min|sec|ساعة|ساعات|دقيقة|دقائق|ثانية|ثوان|ثوانٍ|heures?|secondes?)$", RegexOption.IGNORE_CASE)
 
     private val placeholders = setOf(

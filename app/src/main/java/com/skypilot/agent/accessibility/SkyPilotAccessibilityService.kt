@@ -388,7 +388,7 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         var spinner = false
         var looked = 0
         fun walk(node: AccessibilityNodeInfo, depth: Int, inPage: Boolean) {
-            if (depth > 36 || pageWords >= 2 || names >= 40 || looked++ > 700 || !node.isVisibleToUser) return
+            if (depth > 36 || pageWords >= 2 || names >= 40 || looked++ > 700 || !node.isVisibleToUser || UiTreeExtractor.isCovered(node)) return
             node.getBoundsInScreen(rect)
             val middle = rect.centerY()
             val isPage = !inPage && node.className == "android.webkit.WebView" && rect.height() > height / 3
@@ -511,7 +511,7 @@ class SkyPilotAccessibilityService : AccessibilityService() {
             q.add(root)
             while (q.isNotEmpty()) {
                 val n = q.removeFirst()
-                if (!n.isVisibleToUser) continue
+                if (!n.isVisibleToUser || UiTreeExtractor.isCovered(n)) continue
                 n.getBoundsInScreen(tmpRect)
                 if (tmpRect.contains(cx, cy)) {
                     val area = tmpRect.width().toLong() * tmpRect.height().toLong()
@@ -543,13 +543,23 @@ class SkyPilotAccessibilityService : AccessibilityService() {
     private fun pressInFilesApp(x: Int, y: Int, longPress: Boolean): Boolean {
         val root = try { rootInActiveWindow } catch (_: Throwable) { null } ?: return false
         if (root.packageName?.endsWith(".documentsui") != true) return false
-        val rect = Rect()
-        fun hit(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-            if (!node.isVisibleToUser || !rect.also { node.getBoundsInScreen(it) }.contains(x, y)) return null
-            for (i in node.childCount - 1 downTo 0) node.getChild(i)?.let(::hit)?.let { return it } // what is drawn last lies on top
-            return node.takeIf { it.isClickable }
+        // Rows that have been scrolled away under the title bar are still reported there: the menu button once chose the file behind it.
+        // So only what can be seen of a row counts, and of several things at one place the smallest is the one on top.
+        val (w, h) = getScreenDimensions()
+        var target: AccessibilityNodeInfo? = null
+        var smallest = Long.MAX_VALUE
+        fun look(node: AccessibilityNodeInfo, frame: Rect, depth: Int) {
+            if (depth > 34 || !node.isVisibleToUser) return
+            val whole = Rect().also { node.getBoundsInScreen(it) }
+            val seen = UiTreeExtractor.visiblePart(whole, frame)
+            if (node.isClickable && seen.contains(x, y)) {
+                val area = seen.width().toLong() * seen.height()
+                if (area <= smallest) { smallest = area; target = node }
+            }
+            val inner = UiTreeExtractor.frameInside(node, whole, frame)
+            for (i in 0 until node.childCount) node.getChild(i)?.let { look(it, inner, depth + 1) }
         }
-        val target = hit(root)
+        look(root, Rect(0, 0, w, h), 0)
         val done = target?.performAction(if (longPress) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK) == true
         Log.i("PhoneToolExecutor", "Files app: ${target?.className} at $x,$y pressed by action: $done")
         return done
@@ -1040,6 +1050,8 @@ class SkyPilotAccessibilityService : AccessibilityService() {
     private fun realText(field: AccessibilityNodeInfo): String {
         val shown = field.text?.toString().orEmpty()
         if (shown.isEmpty() || field.isShowingHintText || shown == field.hintText?.toString()) return ""
+        // Already there: Android answers "no" to moving a cursor where it stands, and the second part of a mail once replaced the first.
+        if (TypedText.cursorProvesText(field.textSelectionStart, field.textSelectionEnd, shown.length)) return shown
         fun cursorAt(position: Int) = field.performAction(
             AccessibilityNodeInfo.ACTION_SET_SELECTION,
             Bundle().apply {
@@ -1246,7 +1258,7 @@ class SkyPilotAccessibilityService : AccessibilityService() {
     fun editableAt(x: Int, y: Int): AccessibilityNodeInfo? {
         val rect = Rect()
         fun hit(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-            if (!node.isVisibleToUser || !rect.also { node.getBoundsInScreen(it) }.contains(x, y)) return null
+            if (!node.isVisibleToUser || UiTreeExtractor.isCovered(node) || !rect.also { node.getBoundsInScreen(it) }.contains(x, y)) return null
             for (i in node.childCount - 1 downTo 0) node.getChild(i)?.let(::hit)?.let { return it }
             return node.takeIf { it.isEditable }
         }
@@ -1276,7 +1288,7 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         val queue = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
         while (queue.isNotEmpty()) {
             val n = queue.removeFirst()
-            if (!n.isVisibleToUser) continue
+            if (!n.isVisibleToUser || UiTreeExtractor.isCovered(n)) continue
             if (n.isScrollable && scrollsVertically(n) == vertical) {
                 n.getBoundsInScreen(rect)
                 val area = rect.width().toLong() * rect.height()
