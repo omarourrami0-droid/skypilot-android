@@ -63,9 +63,10 @@ class LoopDetector(private val windowSize: Int = 8) {
     ): Verdict {
         // From one app to the other and back, with nothing done in either: the way on is unknown, and changing apps will not show it.
         if (tool !in setOf("update_plan", "report_result")) {
-            recentTools.addLast(tool)
+            recentTools.addLast(if (tool == "open_app") "open_app:" + argsKey.trim().lowercase() else tool)
             while (recentTools.size > 7) recentTools.removeFirst()
-            if (tool == "open_app" && recentTools.count { it == "open_app" } >= 5) {
+            val opened = recentTools.filter { it.startsWith("open_app:") }
+            if (tool == "open_app" && opened.size >= 5 && opened.distinct().size <= 3) {
                 recentTools.clear()
                 return escalate("You go back and forth between apps without doing anything in them. Stay in the one where the next part has to be done and look for the way there: its menus, its settings, a long press, its search.", screenHash)
             }

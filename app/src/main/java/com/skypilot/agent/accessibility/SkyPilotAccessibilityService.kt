@@ -70,7 +70,7 @@ class SkyPilotAccessibilityService : AccessibilityService() {
     private val epochCounter = AtomicLong(1L)
     private val snapshotCache: MutableMap<Long, ScreenSnapshot> = Collections.synchronizedMap(
         object : LinkedHashMap<Long, ScreenSnapshot>(12, 0.75f, false) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ScreenSnapshot>?): Boolean = size > 10
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ScreenSnapshot>?): Boolean = size > 30
         }
     )
 
@@ -381,6 +381,7 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         } ?: return null
         if (root.packageName == packageName || root.packageName?.toString() in wordless) return null
         val height = getScreenDimensions().second
+        UiTreeExtractor.renewCovered(root)
         val rect = Rect()
         var page = false
         var pageWords = 0
@@ -544,22 +545,22 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         val root = try { rootInActiveWindow } catch (_: Throwable) { null } ?: return false
         if (root.packageName?.endsWith(".documentsui") != true) return false
         // Rows that have been scrolled away under the title bar are still reported there: the menu button once chose the file behind it.
-        // So only what can be seen of a row counts, and of several things at one place the smallest is the one on top.
+        // So only what can be seen of a row counts, and of several things at one place the one that is drawn last: an open side menu lies on the list.
         val (w, h) = getScreenDimensions()
         var target: AccessibilityNodeInfo? = null
-        var smallest = Long.MAX_VALUE
-        fun look(node: AccessibilityNodeInfo, frame: Rect, depth: Int) {
-            if (depth > 34 || !node.isVisibleToUser) return
+        var best = emptyList<Int>()
+        fun look(node: AccessibilityNodeInfo, frame: Rect, above: List<Int>) {
+            if (above.size > 34 || !node.isVisibleToUser) return
+            val path = above + node.drawingOrder
             val whole = Rect().also { node.getBoundsInScreen(it) }
-            val seen = UiTreeExtractor.visiblePart(whole, frame)
-            if (node.isClickable && seen.contains(x, y)) {
-                val area = seen.width().toLong() * seen.height()
-                if (area <= smallest) { smallest = area; target = node }
+            if (node.isClickable && UiTreeExtractor.visiblePart(whole, frame).contains(x, y) && (target == null || UiTreeExtractor.liesAbove(path, best))) {
+                best = path
+                target = node
             }
             val inner = UiTreeExtractor.frameInside(node, whole, frame)
-            for (i in 0 until node.childCount) node.getChild(i)?.let { look(it, inner, depth + 1) }
+            for (i in 0 until node.childCount) node.getChild(i)?.let { look(it, inner, path) }
         }
-        look(root, Rect(0, 0, w, h), 0)
+        look(root, Rect(0, 0, w, h), emptyList())
         val done = target?.performAction(if (longPress) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK) == true
         Log.i("PhoneToolExecutor", "Files app: ${target?.className} at $x,$y pressed by action: $done")
         return done
@@ -967,19 +968,6 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         }
     }
 
-    /**
-     * A button took the click but the screen is still the same: the window it opens may need another second, as the share sheet does.
-     * A model that is told "nothing changed" at that moment presses again or gives up. True when something has moved by [maxMs].
-     */
-    suspend fun awaitLateAnswer(touchedAt: Long, maxMs: Long = 1_300L): Boolean {
-        if (lastClickSeenAt < touchedAt) return false
-        val seen = lastScreenChangeAtMs
-        return withTimeoutOrNull(maxMs) {
-            while (lastScreenChangeAtMs == seen) delay(40)
-            true
-        } ?: false
-    }
-
     private suspend fun dispatchGestureSuspend(gesture: GestureDescription, x: Float, y: Float): Boolean = pastOwnWindows(x, y) { dispatch(gesture) }
 
     private suspend fun dispatch(gesture: GestureDescription): Boolean =
@@ -1068,7 +1056,8 @@ class SkyPilotAccessibilityService : AccessibilityService() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
         return try {
             val connection = inputMethod?.currentInputConnection ?: return false
-            if (clearFirst && oldLength > 0) connection.setSelection(0, oldLength)
+            // It is written where the cursor stands, and a touch on the field has put that somewhere into the old text.
+            if (oldLength > 0) connection.setSelection(if (clearFirst) 0 else oldLength, oldLength)
             connection.commitText(text, 1, null)
             Thread.sleep(150L) // the edit is applied by the other app
             true
@@ -1162,9 +1151,9 @@ class SkyPilotAccessibilityService : AccessibilityService() {
                     }
                 }
                 cm.setPrimaryClip(clip)
-                if (clearFirst && currentText.isNotEmpty()) {
+                if (currentText.isNotEmpty()) {
                     val sel = Bundle().apply {
-                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, if (clearFirst) 0 else currentText.length)
                         putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, currentText.length)
                     }
                     target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel)
@@ -1346,12 +1335,12 @@ class SkyPilotAccessibilityService : AccessibilityService() {
     private fun findEditableTargetAcrossWindows(): AccessibilityNodeInfo? {
         // 1. Prefer an actually focused editable field across ALL non-overlay windows (handles Samsung OneUI multi-window & IME)
         findFocusedInputNode()?.let { focused ->
-            if (focused.isEditable && focused.packageName?.toString() != packageName) return focused
+            if (focused.isEditable && focused.packageName?.toString() != packageName && !UiTreeExtractor.isUnderCovered(focused)) return focused
         }
         val allRoots = collectNonOverlayRoots()
         for (root in allRoots) {
             root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { focused ->
-                if (focused.isEditable) return focused
+                if (focused.isEditable && !UiTreeExtractor.isUnderCovered(focused)) return focused
             }
         }
         // 2. Fall back to the first visible editable node in the top-most application window
@@ -1363,12 +1352,13 @@ class SkyPilotAccessibilityService : AccessibilityService() {
 
     private fun findEditableTarget(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { focused ->
-            if (focused.isEditable) return focused
+            if (focused.isEditable && !UiTreeExtractor.isUnderCovered(focused)) return focused
         }
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         while (queue.isNotEmpty()) {
             val n = queue.removeFirst()
+            if (UiTreeExtractor.isCovered(n)) continue
             if (n.isEditable && n.isVisibleToUser) return n
             for (i in 0 until n.childCount) {
                 n.getChild(i)?.let { queue.addLast(it) }

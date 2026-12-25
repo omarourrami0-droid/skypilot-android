@@ -149,15 +149,16 @@ class ResultJudge(private val apiKey: () -> String) {
         const val NOT_VISIBLE = "not_visible"
         const val NEVER_DONE = "never_done"
         const val WRONG_ANSWER = "wrong_answer"
-        private val KINDS = listOf("wrong_on_screen", WRONG_ANSWER, NEVER_DONE, NOT_VISIBLE)
+        const val WRONG_ON_SCREEN = "wrong_on_screen"
+        private val KINDS = listOf(WRONG_ON_SCREEN, WRONG_ANSWER, NEVER_DONE, NOT_VISIBLE)
 
         /**
          * Whether an objection to finished work is worth opening it again. [other] is a second judge, null when none could answer.
-         * [counted]: other models have counted this answer separately, from all the screens and not only the last one.
+         * [counted]: another model has counted the same number, from all the screens and not only the last one.
          */
         fun stands(first: Verdict, other: Verdict?, counted: Boolean): Boolean = when {
             first.onlyUnseen -> false
-            first.kind == WRONG_ANSWER -> !counted && (if (other == null) !first.byLite else !other.done && other.kind == WRONG_ANSWER)
+            first.kind == WRONG_ANSWER -> !counted && (if (other == null) !first.byLite else !other.done && (other.kind == WRONG_ANSWER || other.kind == WRONG_ON_SCREEN))
             first.kind == NEVER_DONE -> other == null || !other.done && !other.onlyUnseen
             else -> true
         }

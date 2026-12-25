@@ -60,15 +60,10 @@ class AnswerChecker(private val apiKey: () -> String) {
     var confirmed = false
         private set
 
-    /** How many could work the answer out at the last check. */
-    @Volatile
-    var heard = 0
-        private set
 
     /** Null: no objection. */
     suspend fun objection(question: String, claim: String, screens: List<Pair<String, ByteArray?>>, first: Boolean = true): Objection? = withContext(Dispatchers.IO) {
         confirmed = false
-        heard = 0
         if (screens.isEmpty() || numbersIn(claim).isEmpty()) return@withContext null
         val startedAt = System.currentTimeMillis()
         val findings = ArrayList<Finding>()
@@ -86,9 +81,9 @@ class AnswerChecker(private val apiKey: () -> String) {
             }
             asking.forEach { it.cancel() }
         }
-        confirmed = split(claim, findings).first.isNotEmpty()
-        heard = findings.count { it.enough && it.value != null }
-        decide(claim, findings, first)?.let { text -> Objection(text, agreed(split(claim, findings).second)?.let { it.value!! to it.how }) }.also {
+        val text = decide(claim, findings, first)
+        confirmed = text == null && split(claim, findings).first.isNotEmpty()
+        text?.let { Objection(it, agreed(split(claim, findings).second)?.let { a -> a.value!! to a.how }) }.also {
             Log.i(TAG, "Answer check: ${findings.size} opinions ${findings.map { f -> f.value }} objection=${it != null} in ${System.currentTimeMillis() - startedAt}ms")
         }
     }

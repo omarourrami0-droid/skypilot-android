@@ -1413,7 +1413,7 @@ class SkyPilotForegroundService : Service(), LiveSessionListener {
             if (verdict?.done == true && taskDriver.endedAt == ending) Log.i(TAG, "Way remembered: ${knownWays.learn(taskDriver.title)}")
             if (verdict == null || verdict.done || verdict.missing.isBlank()) return@launch
             // The result is already being said, and most objections at this point were wrong. A doubt is no reason to touch finished work.
-            val countedApart = AnswerChecker.isAboutNumbers(taskDriver.title) && answerChecker.heard > 0
+            val countedApart = AnswerChecker.isAboutNumbers(taskDriver.title) && answerChecker.confirmed
             val other = if (verdict.needsSecondVoice && !(countedApart && verdict.kind == ResultJudge.WRONG_ANSWER))
                 resultJudge.judge(taskDriver.forJudge, told, screen, steps, except = verdict.by).also { Log.i(TAG, "Another voice: ${it.short()}") } else null
             if (!ResultJudge.stands(verdict, other, countedApart)) {

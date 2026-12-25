@@ -306,6 +306,8 @@ class SecondRoundTest {
         val apps = listOf("Files", "Mail", "Files", "Mail", "Files").map { d.recordAndEvaluate("open_app", "query=$it", 1, 30).status }
         assertEquals(LoopDetector.Status.OK, apps[3])
         assertTrue(apps[4] != LoopDetector.Status.OK)
+        val many = LoopDetector()
+        assertTrue("five different ones are five parts of a task", listOf("WhatsApp", "Messenger", "Instagram", "Telegram", "Gmail").all { many.recordAndEvaluate("open_app", "query=$it", 1, 30).status == LoopDetector.Status.OK })
         val working = LoopDetector()
         assertTrue((0..9).all { working.recordAndEvaluate(if (it % 2 == 0) "open_app" else "read_screen_text", "query=${it % 4}", it, 30).status == LoopDetector.Status.OK })
     }
@@ -316,6 +318,7 @@ class SecondRoundTest {
         assertFalse(ResultJudge.stands(v("wrong_answer"), null, counted = false))
         assertFalse("the answer has been counted from all the screens", ResultJudge.stands(v("wrong_answer"), v("wrong_answer"), counted = true))
         assertTrue(ResultJudge.stands(v("wrong_answer"), v("wrong_answer"), counted = false))
+        assertTrue("another word for the same mistake", ResultJudge.stands(v("wrong_answer"), v("wrong_on_screen"), counted = false))
         assertFalse(ResultJudge.stands(v("wrong_answer"), v("never_done"), counted = false))
         assertTrue(ResultJudge.stands(v("wrong_answer", by = "gemini-3-flash-preview"), null, counted = false))
         assertTrue(ResultJudge.stands(v("wrong_on_screen"), null, counted = true))

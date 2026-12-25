@@ -623,28 +623,42 @@ class PhoneToolExecutor(
         earlyShot = SystemClock.uptimeMillis() to shots.async { a11y.captureScreenSmart(onHudHideForCapture) }
     }
 
-    /** The screen a touch has led to, also when it comes late. [button]: something that can be pressed was touched. */
-    private suspend fun screenAfterTouch(a11y: SkyPilotAccessibilityService, beforeHash: Int, touchedAt: Long, button: Boolean = true): ScreenSnapshot {
+    /** Buttons whose touch showed nothing even after the long wait, and how often: a volume key of a remote control has no answer to wait for. */
+    private val silentButtons = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /** The screen a touch has led to, also when it comes late. [button]: what was pressed, if it is something that can be pressed. */
+    private suspend fun screenAfterTouch(a11y: SkyPilotAccessibilityService, beforeHash: Int, touchedAt: Long, button: UiElement? = null): ScreenSnapshot {
         settleAndShoot(a11y)
         var now = a11y.extractSnapshot()
         if (now.packageName == "unknown") return drawnScreen(a11y)
         if (now.structuralHash != beforeHash) return now
         // A button was pressed and nothing is different: another app's window, a file picker for one, often needs another second or two. A model
-        // that is told "nothing changed" at that moment opens something else over it. Where the picture has changed, the answer is already there.
+        // that is told "nothing changed" at that moment opens something else over it.
         val veiled = hasDarkened()
         val answered = a11y.lastClickSeenAt >= touchedAt
-        if (!veiled && (!button && !answered || pictureMoved())) return now
+        val moved = !veiled && picturesDiffer(PRESSED_SHARE)
+        val key = button?.takeIf { it.clickable && !it.editable && !it.selected }?.let { "${now.packageName}|${it.viewId}|${it.className}|${it.primaryLabel().take(40)}" }
+        val waits = key != null && (silentButtons[key] ?: 0) < 2
+        if (!veiled && !answered && (!waits || moved)) return now
         val windowsBefore = a11y.appWindowIds()
-        val more = withTimeoutOrNull(if (veiled) 2_200L else 1_700L) {
-            while (a11y.appWindowIds() == windowsBefore && a11y.extractSnapshot().structuralHash == beforeHash) delay(120)
-            true
+        val from = SystemClock.uptimeMillis()
+        val most = if (veiled) 2_200L else if (moved || !waits) 1_300L else 1_700L
+        var lookedAgain = veiled || moved
+        var more = false
+        while (!more && SystemClock.uptimeMillis() - from < most) {
+            delay(120)
+            more = a11y.appWindowIds() != windowsBefore || a11y.extractSnapshot().structuralHash != beforeHash
+            if (!more && !lookedAgain && SystemClock.uptimeMillis() - from > 500L) {
+                // The button is no longer held down by now. An answer that is only drawn, a moved chess piece for one, ends the wait.
+                lookedAgain = true
+                takeEarlyShot(maxAgeMs = 0L)
+                if (!isPrivacyShieldActive(a11y).first) earlyShot = SystemClock.uptimeMillis() to shots.async { a11y.captureScreenSmart(onHudHideForCapture) }
+                if (picturesDiffer(DRAWN_SHARE)) return a11y.extractSnapshot()
+            }
         }
-        if (more == true) {
-            settleAndShoot(a11y)
-            now = a11y.extractSnapshot()
-            if (now.packageName == "unknown") return drawnScreen(a11y)
-        }
-        return now
+        if (more) settleAndShoot(a11y) else if (key != null && !veiled) silentButtons.merge(key, 1, Int::plus)
+        now = a11y.extractSnapshot()
+        return if (now.packageName == "unknown") drawnScreen(a11y) else now
     }
 
     /** Whether the picture just taken is the last one behind a dark veil, with nothing new in front of it. */
@@ -654,11 +668,11 @@ class PhoneToolExecutor(
         return onlyDarker(before, greyCopy(shot))
     }
 
-    /** Whether the picture just taken differs from the last one by more than a button that is held down. */
-    private suspend fun pictureMoved(): Boolean {
+    /** Whether the picture just taken differs from the last one the model saw in more than one [share]th of it. */
+    private suspend fun picturesDiffer(share: Int): Boolean {
         val before = lastPicture ?: return false
         val now = greyCopy(earlyShot?.second?.await() ?: return false)
-        return now.indices.count { abs(now[it] - before[it]) > 22 } > now.size / 25
+        return now.indices.count { abs(now[it] - before[it]) > 22 } > now.size / share
     }
 
     /** One window has gone and the next has not drawn anything yet: a picture of that moment shows an empty screen. */
@@ -702,7 +716,8 @@ class PhoneToolExecutor(
         val place = "${el.primaryLabel()}@${el.normCenterX / 10},${el.normCenterY / 10}"
         if (!el.selected && el.checked != true || switchKey(el) !in switchedOn || leftOn == place) return null
         leftOn = place
-        return "Nothing was touched: this '${el.primaryLabel().take(40)}' is on already, and touching it would switch it off again. Go on with one that is not on; there may be more further down."
+        return "Nothing was touched: this '${el.primaryLabel().take(40)}' is on already, and touching it would switch it off. If it is meant to be off, repeat exactly the same call. " +
+            "Otherwise go on with one that is not on; there may be more further down."
     }
 
     private fun switchKey(el: UiElement) = "${el.viewId}|${el.className}|" + el.contentDesc.ifEmpty { if (el.viewId.isEmpty()) el.text else "" }
@@ -1208,7 +1223,7 @@ class PhoneToolExecutor(
             a11y.tapPx(cx.toFloat(), cy.toFloat(), if (longPress) 750L else 60L)
         }
 
-        var afterSnap = screenAfterTouch(a11y, snap.structuralHash, touchedAt, button = el.clickable && !el.editable && !el.selected)
+        var afterSnap = screenAfterTouch(a11y, snap.structuralHash, touchedAt, button = el)
         var changed = afterSnap.structuralHash != snap.structuralHash
         var usedFallbackClick = false
 
@@ -1354,7 +1369,7 @@ class PhoneToolExecutor(
         val occurrence = req.arguments.optInt("occurrence", 0).coerceAtLeast(0)
         val longPress = req.arguments.optBoolean("long_press", false)
 
-        val beforeSnap = a11y.lastSnapshot ?: a11y.extractSnapshot()
+        val beforeSnap = a11y.liveSnapshot()
         val matches = a11y.findElementsByText(query, exact = exact)
         if (matches.isEmpty()) {
             val freshSnap = a11y.extractSnapshot()
@@ -1398,7 +1413,7 @@ class PhoneToolExecutor(
             a11y.tapPx(cx.toFloat(), cy.toFloat(), if (longPress) 750L else 60L)
         }
 
-        var afterSnap = screenAfterTouch(a11y, beforeSnap.structuralHash, touchedAt, button = el.clickable && !el.editable && !el.selected)
+        var afterSnap = screenAfterTouch(a11y, beforeSnap.structuralHash, touchedAt, button = el)
         var changed = afterSnap.structuralHash != beforeSnap.structuralHash
         var usedFallbackClick = false
 
@@ -1474,7 +1489,7 @@ class PhoneToolExecutor(
             else -> a11y.tapPx(xPx.toFloat(), yPx.toFloat())
         }
 
-        val afterSnap = screenAfterTouch(a11y, beforeHash, touchedAt, button = hitEl != null && hitEl.clickable && !hitEl.editable && !hitEl.selected)
+        val afterSnap = screenAfterTouch(a11y, beforeHash, touchedAt, button = hitEl)
         val changed = afterSnap.structuralHash != beforeHash
         val postJpeg = capturePostActionFrame(afterSnap)
         val payload = screenPayload(afterSnap)
@@ -2564,7 +2579,8 @@ class PhoneToolExecutor(
             pickedFile != null && (wanted.isEmpty() || pickedFile!!.first.equals(wanted, ignoreCase = true)) -> null
             wanted.isEmpty() -> (if (waiting?.isCompleted == true) waiting.await() else null) ?: return errorOutcome(req, "Give the name of the file.")
             else -> pickFile(a11y, wanted) ?: return visualError(
-                req, a11y, "'$wanted' was not found in the storage. If the picker is still open, look for the right folder there (menu at the top left), " +
+                req, a11y, (if (searchedStorage) "'$wanted' was not found in the phone's storage" else "'$wanted' is not in the folder the file picker opened") +
+                    ". If the picker is still open, go to the right folder there (menu at the top left, or its search), " +
                     "tap the file, and call read_file without a name: that gives you its contents. If the file does not exist, press back."
             )
         }
@@ -2611,29 +2627,48 @@ class PhoneToolExecutor(
         // The picker comes up empty and fills a second or two later: an empty list is no answer yet.
         fun files() = a11y.extractSnapshot().elements.count { it.primaryLabel().contains(Regex("\\.[A-Za-z0-9]{2,5}\\b")) }
         for (i in 0 until 40) if (files() > 0) break else delay(150)
-        fun row() = a11y.findElementsByText(wanted, exact = false).filter { !it.editable }.minByOrNull { abs(it.primaryLabel().length - wanted.length) }
+        // Only while the picker is in front: behind it may be a mail with an attachment of the same name.
+        fun row() = if (answer.isCompleted || !a11y.refreshTrueForegroundPackage().endsWith(".documentsui")) null
+            else a11y.findElementsByText(wanted, exact = false).filter { !it.editable }.minByOrNull { abs(it.primaryLabel().length - wanted.length) }
         suspend fun press(el: UiElement) = a11y.touchPoint(el)?.let { (x, y) -> a11y.tapPx(x.toFloat(), y.toFloat()) }
-        for (page in 0 until 3) {
-            a11y.settle(firstMs = 250L)
-            row()?.let { press(it); return withTimeoutOrNull(5_000L) { answer.await() } }
-            if (!a11y.scrollPage("down")) {
-                delay(600)
-                if (!a11y.scrollPage("down")) break
+        /** Looks through this folder, [pages] screens of it. */
+        suspend fun inFolder(pages: Int): Pair<Boolean, Uri?> {
+            for (page in 0 until pages) {
+                a11y.settle(firstMs = 250L)
+                if (answer.isCompleted) return true to answer.await()
+                row()?.let { press(it); return true to withTimeoutOrNull(5_000L) { answer.await() } }
+                if (!a11y.scrollPage("down")) {
+                    delay(600)
+                    if (!a11y.scrollPage("down")) break
+                }
             }
+            return false to null
         }
-        // Not in this folder: the picker's own search goes through the whole storage.
-        val search = a11y.findNodeByResourceOrLabel("option_menu_search", null) ?: return null
-        if (!search.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return null
-        delay(500)
-        if (!a11y.typeIntoFocusedField(wanted, clearFirst = true, submit = true).ok) return null
+        searchedStorage = false
+        inFolder(3).let { (found, uri) -> if (found) return uri }
+        // Not here: the picker's own search goes through the whole storage.
+        val search = a11y.findNodeByResourceOrLabel("option_menu_search", null)
+        val typed = search?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true && run {
+            delay(500)
+            a11y.typeIntoFocusedField(wanted, clearFirst = true, submit = true).ok
+        }
+        if (!typed) return inFolder(MAX_PAGES).second
+        searchedStorage = true
         // It may first offer the words themselves as an earlier search: pressing those starts it, pressing the file gives it back.
-        for (attempt in 1..3) {
+        val until = SystemClock.uptimeMillis() + STORAGE_SEARCH_MS
+        var presses = 0
+        while (SystemClock.uptimeMillis() < until && presses < 3 && !answer.isCompleted) {
             a11y.settle(firstMs = 700L)
-            press(row() ?: continue)
+            val el = row() ?: continue
+            presses++
+            press(el)
             withTimeoutOrNull(1_800L) { answer.await() }?.let { return it }
         }
-        return null
+        return if (answer.isCompleted) answer.await() else null
     }
+
+    /** Whether the last look for a file went through the whole storage. */
+    private var searchedStorage = false
 
     private fun load(uri: Uri): Triple<String, String, ByteArray>? = try {
         val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
@@ -2799,14 +2834,22 @@ class PhoneToolExecutor(
         return true
     }
 
-    /** "Email" is what an app does, not what it is called: the phone knows which one does it. */
-    private fun appOfKind(word: String): String? {
-        val kind = APP_KINDS.entries.firstOrNull { (words, _) -> word in words }?.value ?: return null
+    /** "Email" is what an app does, not what it is called: the phone knows which ones do it, and which one the owner has chosen for it. */
+    private fun appsOfKind(word: String): List<String> {
+        val (words, kind) = APP_KINDS.entries.firstOrNull { (words, _) -> word in words } ?: return emptyList()
+        val pm = context.packageManager
         val wanted = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, kind)
         return try {
-            context.packageManager.queryIntentActivities(wanted, 0).firstOrNull()?.activityInfo?.packageName
+            val chosen = when (kind) {
+                Intent.CATEGORY_APP_BROWSER -> pm.resolveActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).addCategory(Intent.CATEGORY_BROWSABLE), PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+                Intent.CATEGORY_APP_MESSAGING -> android.provider.Telephony.Sms.getDefaultSmsPackage(context)
+                else -> pm.resolveActivity(wanted, 0)?.activityInfo?.packageName
+            }
+            // Not every app says what kind it is; a mail app called "Mail" is one all the same.
+            val named = InstalledApps.launchable(context).filter { app -> words.any { UiTreeExtractor.labelMatchScore(app.label, it) >= 74 } }.map { it.packageName }
+            (listOfNotNull(chosen) + pm.queryIntentActivities(wanted, 0).map { it.activityInfo.packageName } + named).distinct()
         } catch (_: RuntimeException) {
-            null
+            emptyList()
         }
     }
 
@@ -2836,8 +2879,8 @@ class PhoneToolExecutor(
                 .thenBy { it.second.label.length }
         )
 
-        val byKind = if (ranked.isEmpty()) appOfKind(normalized)?.let { pkg -> allApps.firstOrNull { it.packageName == pkg } } else null
-        if (ranked.isEmpty() && byKind == null) {
+        val byKind = if (ranked.isEmpty()) appsOfKind(normalized).mapNotNull { pkg -> allApps.firstOrNull { it.packageName == pkg } } else emptyList()
+        if (ranked.isEmpty() && byKind.isEmpty()) {
             val sample = allApps.map { it.label }.sorted().take(24)
             return errorOutcome(
                 req,
@@ -2845,9 +2888,9 @@ class PhoneToolExecutor(
             )
         }
 
-        val (pkg, label) = byKind ?: ranked.first().second
+        val (pkg, label) = byKind.firstOrNull() ?: ranked.first().second
         val otherMatches = JSONArray()
-        ranked.drop(1).take(4).forEach { (_, entry) ->
+        (byKind.drop(1) + ranked.drop(1).map { it.second }).take(4).forEach { entry ->
             otherMatches.put(JSONObject().put("name", entry.label).put("package", entry.packageName))
         }
 
@@ -3423,10 +3466,15 @@ class PhoneToolExecutor(
 
         private const val OWN_SCREEN_NOTE = "This is SkyPilot's own screen, not the app the user asked about, and its content stays hidden. Nothing is " +
             "blocked: open the app or page the task needs. If you were already there, you left it with one 'back' too many."
-        private const val FILES_APP = "The phone's storage with all real folders is what open_app shows first; it is also in the menu at the top left, at the bottom under the phone's own name. " +
-            "Images, Videos, Audio, Documents and Recent in that menu are only filtered views, and a search inside them misses files. To take several files, long-press the first and then tap the others. If the title stays at '1 selected', this picker takes one file at a time: " +
+        private const val FILES_APP = "If the title is Recent, Images, Videos, Audio or Documents, this is only a filtered view, and a search in it misses files. The storage with all real folders " +
+            "is in the menu at the top left, at the bottom under the phone's own name. To take several files, long-press the first and then tap the others. If the title stays at '1 selected', this picker takes one file at a time: " +
             "take one, then attach the next one separately."
         private const val WAY_BACK_MS = 2_500L
+        private const val STORAGE_SEARCH_MS = 10_000L
+
+        /** A button that is held down covers less than one 25th of the screen, a clock or a cursor less than one 90th. */
+        private const val PRESSED_SHARE = 25
+        private const val DRAWN_SHARE = 90
 
         private val APP_KINDS = mapOf(
             setOf("email", "e mail", "mail", "mail app", "email app", "بريد", "البريد", "ايميل", "الايميل", "courriel", "correo", "邮件", "邮箱") to Intent.CATEGORY_APP_EMAIL,
@@ -3506,7 +3554,6 @@ class PhoneToolExecutor(
             "تلغرام" to "telegram",
             "تيليغرام" to "telegram",
             "كروم" to "chrome",
-            "المتصفح" to "chrome",
             "الاعدادات" to "settings",
             "اعدادات" to "settings",
             "بارامتر" to "settings",
