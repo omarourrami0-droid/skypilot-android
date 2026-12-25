@@ -26,16 +26,10 @@ jobs:
         include:
           - model: GEMINI_4_LIVE
             secret: GEMINI_API_KEY
-            part: "1/4"
+            tasks: CartManagementTask,SuggestPaperTask,MastodonNewFilterTask,ScheduleCoffeeTimeViaSmsTask,MattermostProjectStatusReportTask,CheckRegistrationTask,ItemCheckoutTask,LocalFileManagementTask2,MastodonConditionalFavoTask,MastodonManageHashtagsTask,MastodonMallPurchaseCommodityTask,MastodonCalendarMultiMemosTask,CheckConferenceAndSendSmsTask2,CheckGithubInfoTask,SharePhotosTask,MattermostCustomerFeedbackAnalysisTask,RecentTotalExpenseTask
           - model: GEMINI_4_LIVE
             secret: GEMINI_API_KEY
-            part: "2/4"
-          - model: GEMINI_4_LIVE
-            secret: GEMINI_API_KEY
-            part: "3/4"
-          - model: GEMINI_4_LIVE
-            secret: GEMINI_API_KEY
-            part: "4/4"
+            tasks: SendFormsTask,ReviewPaperEmailTask,MastodonFavoriteTootsTask,CheckDeduplicatedEventsTask,MattermostResourceConflictResolutionTask,ChromeSearchBeijingWeatherTask,LocalFileManagementTask,MastodonAdjustTootsTask,MastodonRemoveBookmarkTask,MastodonManageMultiListTask,MastodonMallShareOrderTask,MastodonShareLocationTask,CheckConferenceLocationTask,PhotoManagementTask,SMSManagement,MastodonPostEditedPhotoTask,InvoiceReceiptCopyAskUserTask
           # Costs money. Put it back only after the owner has agreed to the sum in "budget" (dollars for the whole run):
           # - model: OPENAI_GPT_LIVE_1_2
           #   secret: OPENAI_API_KEY
